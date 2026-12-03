@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 import shlex
 import time
 from typing import Any
@@ -25,6 +26,56 @@ from app.models.models import Credential
 MAX_JUMPHOST_HOPS = 5
 
 StreamCallback = Callable[[str, str], Awaitable[None] | None]
+
+_known_hosts_lock = asyncio.Lock()
+
+
+def known_hosts_path() -> Path:
+    from app.core.config import get_settings
+
+    return get_settings().data_dir / "known_hosts"
+
+
+def _known_hosts_name(host: str, port: int) -> str:
+    return host if port == 22 else f"[{host}]:{port}"
+
+
+def _has_known_host(path: Path, name: str) -> bool:
+    if not path.exists():
+        return False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = line.split(None, 1)
+        if parts and name in parts[0].split(","):
+            return True
+    return False
+
+
+async def resolve_known_hosts(
+    host: str, port: int, mode: str, tunnel: asyncssh.SSHClientConnection | None = None
+) -> str | None:
+    """Return the known_hosts file asyncssh must verify the server key against.
+
+    - ``strict``: the host must already be pinned in DATA_DIR/known_hosts.
+    - ``accept_new`` (default): trust on first use, pin the key, reject any later change.
+    - ``ignore``: no verification (explicit opt-in only).
+    """
+    if mode == "ignore":
+        return None
+    path = known_hosts_path()
+    name = _known_hosts_name(host, port)
+    async with _known_hosts_lock:
+        if not _has_known_host(path, name):
+            if mode == "strict":
+                raise asyncssh.HostKeyNotVerifiable(f"Host key for {name} is not pinned (strict mode)")
+            key = await asyncssh.get_server_host_key(host, port, tunnel=tunnel)
+            if key is None:
+                raise asyncssh.HostKeyNotVerifiable(f"Could not fetch host key for {name}")
+            line = f"{name} {key.export_public_key('openssh').decode().strip()}\n"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+            path.chmod(0o600)
+    return str(path)
 
 
 class JumphostCycleError(ValueError):
@@ -291,7 +342,9 @@ class SSHTransportManager:
                         "host": hop.host,
                         "port": hop.port,
                         "username": hop.username,
-                        "known_hosts": None,  # Controlled via policy; avoids interactive host prompt hangs
+                        "known_hosts": await resolve_known_hosts(
+                            hop.host, hop.port, hop.known_hosts_mode, tunnel=parent_conn
+                        ),
                         "connect_timeout": hop.timeout,
                         "login_timeout": hop.timeout,
                     }

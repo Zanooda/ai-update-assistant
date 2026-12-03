@@ -100,6 +100,17 @@ class ActiveJobHandle:
         self.resume_event.set()
 
 
+def sampling_kwargs(ai_cfg: dict[str, Any]) -> dict[str, Any]:
+    """Sampling parameters for chat.completions.
+
+    Claude 4.7+ models reject any temperature below 1 through Anthropic's OpenAI-compatible
+    endpoint (400), so it is omitted for Claude models; other providers keep the configured value.
+    """
+    if str(ai_cfg.get("model", "")).lower().startswith("claude-"):
+        return {}
+    return {"temperature": ai_cfg.get("temperature", 0.1)}
+
+
 async def resolve_ai_config(
     db: AsyncSession,
     vault: CredentialVault,
@@ -480,7 +491,7 @@ class AIUpgradeRunner:
                             messages=messages,
                             tools=AGENT_TOOLS,
                             tool_choice="auto",
-                            temperature=ai_cfg.get("temperature", 0.1),
+                            **sampling_kwargs(ai_cfg),
                         )
                     )
                     if self.handle.aborted or completion is None:
@@ -746,7 +757,7 @@ class AIUpgradeRunner:
             )
         resp = await client.chat.completions.create(
             model=ai_cfg["model"],
-            temperature=ai_cfg.get("temperature", 0.1),
+            **sampling_kwargs(ai_cfg),
             messages=[
                 {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": user_prompt},
