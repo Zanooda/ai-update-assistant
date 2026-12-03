@@ -91,6 +91,8 @@ class HybridScanOrchestrator:
         scan_run_id = scan_run.id
 
         try:
+            target_meta = (await db.execute(select(Target).where(Target.id == target_id))).scalar_one_or_none()
+            running_kernel = (target_meta.os_info_json or {}).get("kernel") if target_meta else None
             res = await db.execute(select(SoftwareItem).where(SoftwareItem.target_id == target_id))
             items = list(res.scalars().all())
 
@@ -103,7 +105,9 @@ class HybridScanOrchestrator:
                     cache_ttl_hours=self.settings.vuln_cache_ttl_hours,
                 )
                 engines_used.append("osv")
-                raw_findings.extend(await osv.scan(items, db, http_client=http_client))
+                raw_findings.extend(
+                    await osv.scan(items, db, http_client=http_client, running_kernel=running_kernel)
+                )
 
             if self.trivy_enabled:
                 trivy = TrivyScanner(

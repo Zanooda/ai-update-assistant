@@ -41,6 +41,37 @@ _EMBEDDED_CVE_RE = re.compile(r"(CVE-\d{4}-\d{4,7})")
 _YEAR_RE = re.compile(r"(\d{4})")
 
 
+_KERNEL_RELEASE_RE = re.compile(r"\b(\d+\.\d+\.\d+-\d+)\b")
+_VERSIONED_LINUX_PKG_RE = re.compile(
+    r"^linux-(?:image|modules|modules-extra|headers|tools|cloud-tools|buildinfo|objects|hwe-[a-z0-9.]+)-(\d+\.\d+\.\d+-\d+)"
+)
+_RPM_KERNEL_PKG_NAMES = frozenset(
+    {"kernel", "kernel-core", "kernel-modules", "kernel-modules-core", "kernel-modules-extra", "kernel-devel", "kernel-headers"}
+)
+
+
+def extract_running_kernel_abi(kernel_info: str | None) -> str | None:
+    """Extract the numeric kernel release ABI (e.g. '7.0.0-44') from `uname -a` or `uname -r`."""
+    if not kernel_info:
+        return None
+    m = _KERNEL_RELEASE_RE.search(str(kernel_info))
+    return m.group(1) if m else None
+
+
+def is_inactive_kernel_package(item: SoftwareItem, running_abi: str | None) -> bool:
+    """Return True if `item` belongs to a non-running retained/fallback kernel version on disk."""
+    if not running_abi:
+        return False
+    m = _VERSIONED_LINUX_PKG_RE.match(item.name or "")
+    if m:
+        return m.group(1) != running_abi
+    if (item.name or "") in _RPM_KERNEL_PKG_NAMES:
+        vm = _KERNEL_RELEASE_RE.search(item.version or "")
+        if vm:
+            return vm.group(1) != running_abi
+    return False
+
+
 def _is_osv_supported(ecosystem: str) -> bool:
     return any(ecosystem.startswith(prefix) for prefix in OSV_SUPPORTED_ECOSYSTEM_PREFIXES)
 
@@ -244,8 +275,17 @@ class OSVScanner:
         items: list[SoftwareItem],
         db: AsyncSession,
         http_client: httpx.AsyncClient | None = None,
+        running_kernel: str | None = None,
     ) -> list[NormalizedVulnerability]:
-        scannable = [it for it in items if it.version and it.ecosystem and _is_osv_supported(it.ecosystem)]
+        running_abi = extract_running_kernel_abi(running_kernel)
+        scannable = [
+            it
+            for it in items
+            if it.version
+            and it.ecosystem
+            and _is_osv_supported(it.ecosystem)
+            and not is_inactive_kernel_package(it, running_abi)
+        ]
         if not scannable:
             return []
 

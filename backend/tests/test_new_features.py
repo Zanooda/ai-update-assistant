@@ -394,3 +394,132 @@ async def test_telegram_cve_alert_actionable_buttons_and_mute(db_session_factory
     async with db_session_factory() as db:
         row = (await db.execute(select(AppSetting).where(AppSetting.key == "telegram_config"))).scalar_one()
         assert row.value_json["notify_new_cves"] is False
+
+
+def test_telegram_long_markdown_chunking_without_truncation():
+    from app.core.telegram_bot import md_to_tg_html, split_markdown_chunks
+
+    sections = [
+        f"## Step {i}: Upgrade package-{i}\n"
+        f"- Check current state of `package-{i}` and verify dependencies\n"
+        f"```bash\napt-get install -y package-{i}\nsystemctl status service-{i}\n```\n"
+        for i in range(1, 35)
+    ]
+    full_plan = "\n".join(sections)
+    assert len(full_plan) > 4500
+
+    chunks = split_markdown_chunks(full_plan, max_chars=2000)
+    assert len(chunks) >= 3
+    # Every single step from 1 through 34 must appear intact with zero truncation!
+    joined_html = "\n".join(md_to_tg_html(c) for c in chunks)
+    assert "Step 1: Upgrade package-1" in joined_html
+    assert "Step 34: Upgrade package-34" in joined_html
+    for c in chunks:
+        assert len(md_to_tg_html(c)) < 4000
+
+
+@pytest.mark.asyncio
+async def test_web_ui_reply_syncs_back_to_telegram():
+    bot = TelegramBotService()
+    job_id = "11112222-3333-4444-5555-666677778888"
+    bot._pending_approval_msgs[job_id] = [("123456", 99, "agent_question")]
+
+    synced: list[tuple] = []
+
+    async def _fake_sync(pending, text, *, job_id):
+        synced.append((pending, text, job_id))
+
+    with patch.object(bot, "_sync_reply_to_telegram", side_effect=_fake_sync):
+        await bot.handle_job_event(
+            "approval_resolved",
+            {
+                "job_id": job_id,
+                "target_name": "app-01",
+                "kind": "agent_question",
+                "approved": True,
+                "feedback": "Yes, go ahead and reboot now",
+                "source": "web",
+            },
+        )
+
+    assert len(synced) == 1
+    assert synced[0][0] == [("123456", 99, "agent_question")]
+    assert "Answered in Web UI" in synced[0][1]
+    assert "Yes, go ahead and reboot now" in synced[0][1]
+    assert job_id not in bot._pending_approval_msgs
+
+
+@pytest.mark.asyncio
+async def test_reboot_disconnect_waits_for_reconnect_and_completes(db_session_factory, test_vault, test_settings):
+    from app.agent.engine import is_reboot_command
+    from app.connectors.base import ConnectionCheckResult
+
+    assert is_reboot_command("sudo reboot") is True
+    assert is_reboot_command("systemctl reboot") is True
+    assert is_reboot_command("shutdown -r now") is True
+    assert is_reboot_command("ls -la /var/run/reboot-required* 2>/dev/null || echo none") is False
+
+    class _RebootingConnector(_FakeConnector):
+        def __init__(self, target, db, vault):
+            super().__init__(target, db, vault)
+            self.test_calls = 0
+
+        async def execute_command(self, command, timeout=180, sudo=False, stream_callback=None):
+            if "reboot" in command:
+                raise ConnectionRefusedError("Connection refused (rebooting)")
+            return await super().execute_command(command, timeout=timeout, sudo=sudo, stream_callback=stream_callback)
+
+        async def test_connection(self):
+            self.test_calls += 1
+            if self.test_calls < 2:
+                return ConnectionCheckResult(ok=False, message="Connection refused")
+            return ConnectionCheckResult(ok=True, message="Back online")
+
+    async with db_session_factory() as db:
+        t = Target(name="reboot-host", target_type="linux_ssh", autonomy_mode="autonomous")
+        db.add(t)
+        await db.flush()
+        j = UpgradeJob(target_id=t.id, autonomy_mode="autonomous", status="queued", require_backup=False)
+        db.add(j)
+        await db.commit()
+        job_id = j.id
+
+    scripted_llm = _ScriptedOpenAIClient(
+        [
+            _make_completion("## Plan\nReboot host and verify."),
+            _make_completion(
+                "Rebooting now.",
+                [{"id": "rb1", "name": "run_command", "arguments": {"command": "sudo reboot", "reason": "Apply new kernel"}}],
+            ),
+            _make_completion(
+                "Host came back online! Finishing.",
+                [{"id": "rb2", "name": "finish_upgrade", "arguments": {"status": "completed", "summary": "Rebooted and verified cleanly"}}],
+            ),
+        ]
+    )
+
+    mgr = AIUpgradeManager()
+    # Speed up sleep in _wait_for_reconnect during test
+    real_sleep = asyncio.sleep
+
+    async def _fast_sleep(_sec: float) -> None:
+        await real_sleep(0.01)
+
+    with (
+        patch("app.agent.engine.ConnectorRegistry.create", side_effect=lambda t, d, v: _RebootingConnector(t, d, v)),
+        patch("app.agent.engine.asyncio.sleep", side_effect=_fast_sleep),
+    ):
+        handle = mgr.start_job(
+            job_id,
+            vault=test_vault,
+            settings=test_settings,
+            session_factory=db_session_factory,
+            openai_client=scripted_llm,  # type: ignore[arg-type]
+        )
+        assert handle.task is not None
+        await asyncio.wait_for(handle.task, timeout=15)
+
+    async with db_session_factory() as db:
+        j = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == job_id))).scalar_one()
+        assert j.status == "completed"
+        assert "Rebooted and verified cleanly" in j.summary

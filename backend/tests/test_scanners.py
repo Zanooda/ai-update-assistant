@@ -194,3 +194,33 @@ def test_extract_fixed_version_matches_exact_release_only():
     assert _extract_fixed_version(advisory, "linux", "Ubuntu:22.04:LTS") == "5.15.0-202.212"
     # Must NOT leak Ubuntu:22.04 or Ubuntu:Pro:24.04 fix into Ubuntu:24.04:LTS
     assert _extract_fixed_version(advisory, "linux", "Ubuntu:24.04:LTS") is None
+
+
+def test_inactive_fallback_kernel_packages_skipped_after_reboot():
+    from app.scanners.osv import extract_running_kernel_abi, is_inactive_kernel_package
+
+    abi = extract_running_kernel_abi("Linux web 7.0.0-44-generic #44-Ubuntu SMP x86_64 GNU/Linux")
+    assert abi == "7.0.0-44"
+
+    old_img = SoftwareItem(
+        target_id="t1", name="linux-image-6.8.0-151-generic", version="6.8.0-151.151", ecosystem="Ubuntu:26.04:LTS"
+    )
+    old_mods = SoftwareItem(
+        target_id="t1", name="linux-modules-6.8.0-151-generic", version="6.8.0-151.151", ecosystem="Ubuntu:26.04:LTS"
+    )
+    cur_img = SoftwareItem(
+        target_id="t1", name="linux-image-7.0.0-44-generic", version="7.0.0-44.44", ecosystem="Ubuntu:26.04:LTS"
+    )
+    meta_pkg = SoftwareItem(
+        target_id="t1", name="linux-generic", version="7.0.0-44.44", ecosystem="Ubuntu:26.04:LTS"
+    )
+
+    # After rebooting into 7.0.0-44: retained 6.8.0-151 fallback kernel is skipped, 7.0.0-44 is scanned
+    assert is_inactive_kernel_package(old_img, abi) is True
+    assert is_inactive_kernel_package(old_mods, abi) is True
+    assert is_inactive_kernel_package(cur_img, abi) is False
+    assert is_inactive_kernel_package(meta_pkg, abi) is False
+
+    # Before reboot (still running 6.8.0-151): 6.8.0-151 IS still scanned so CVEs remain open until reboot
+    assert is_inactive_kernel_package(old_img, "6.8.0-151") is False
+    assert is_inactive_kernel_package(cur_img, "6.8.0-151") is True

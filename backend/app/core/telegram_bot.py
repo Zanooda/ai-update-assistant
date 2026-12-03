@@ -72,10 +72,75 @@ def _esc(text: Any) -> str:
     return html.escape(str(text or ""), quote=False)
 
 
-def md_to_tg_html(md: str, max_len: int = 2400) -> str:
+def split_markdown_chunks(md: str, max_chars: int = 2600) -> list[str]:
+    """Split long Markdown into clean chunks without truncating content or breaking fenced code blocks."""
+    src = (md or "").strip()
+    if not src:
+        return []
+    if len(src) <= max_chars:
+        return [src]
+
+    chunks: list[str] = []
+    cur_lines: list[str] = []
+    cur_len = 0
+    in_fence = False
+    fence_header = "```"
+
+    def _flush() -> None:
+        nonlocal cur_lines, cur_len
+        if not cur_lines:
+            return
+        body = "\n".join(cur_lines).strip()
+        if in_fence:
+            body += "\n```"
+        if body:
+            chunks.append(body)
+        cur_lines = [fence_header] if in_fence else []
+        cur_len = len(fence_header) + 1 if in_fence else 0
+
+    for line in src.splitlines():
+        stripped = line.lstrip()
+        toggles_fence = stripped.startswith("```")
+
+        # Handle unusually long single lines cleanly
+        if len(line) > max_chars - 64:
+            if cur_lines:
+                _flush()
+            pos = 0
+            step = max(200, max_chars - 64)
+            while pos < len(line):
+                piece = line[pos : pos + step]
+                chunks.append(f"{fence_header}\n{piece}\n```" if in_fence else piece)
+                pos += step
+            continue
+
+        if cur_lines and cur_len + len(line) + 1 > max_chars:
+            _flush()
+
+        cur_lines.append(line)
+        cur_len += len(line) + 1
+        if toggles_fence:
+            if not in_fence:
+                in_fence = True
+                fence_header = stripped.split()[0] if stripped else "```"
+            else:
+                in_fence = False
+                fence_header = "```"
+
+    if cur_lines:
+        body = "\n".join(cur_lines).strip()
+        if in_fence:
+            body += "\n```"
+        if body and body != "```\n```":
+            chunks.append(body)
+
+    return chunks or [src]
+
+
+def md_to_tg_html(md: str, max_len: int | None = None) -> str:
     """Convert common Markdown (headings, bold, inline code, fenced blocks) to safe Telegram HTML."""
     src = (md or "").strip()
-    if len(src) > max_len:
+    if max_len is not None and len(src) > max_len:
         src = src[:max_len].rsplit("\n", 1)[0] + "\n…"
 
     # Split out fenced code blocks first so their contents stay untouched
@@ -142,6 +207,7 @@ class TelegramBotService:
         self._offset: int = 0
         self._commands_registered_token: str | None = None
         self._message_job_map: dict[tuple[str, int], str] = {}
+        self._pending_approval_msgs: dict[str, list[tuple[str, int, str]]] = {}  # job_id -> [(chat_id, msg_id, kind)]
         self._option_cache: dict[str, tuple[str, str]] = {}  # callback_key -> (job_id, option_text)
         self._alert_cache: dict[str, dict[str, list[str]]] = {}  # alert_id -> {target_id: [cve_ids]}
         self._bot_username: str | None = None
@@ -224,6 +290,7 @@ class TelegramBotService:
         *,
         token: str,
         reply_markup: dict[str, Any] | None = None,
+        reply_to_message_id: int | None = None,
         job_id: str | None = None,
         parse_mode: str | None = "HTML",
         client: httpx.AsyncClient | None = None,
@@ -233,20 +300,22 @@ class TelegramBotService:
         try:
             payload: dict[str, Any] = {
                 "chat_id": chat_id,
-                "text": text[:4000],
+                "text": text[:4090],
                 "disable_web_page_preview": True,
             }
             if parse_mode:
                 payload["parse_mode"] = parse_mode
             if reply_markup:
                 payload["reply_markup"] = reply_markup
+            if reply_to_message_id:
+                payload["reply_to_message_id"] = reply_to_message_id
             try:
                 res = await self._api_call(c, token, "sendMessage", payload, timeout=20.0)
             except Exception:
                 # Fallback to plain text if Telegram rejects any HTML tag
                 if parse_mode:
                     payload.pop("parse_mode", None)
-                    payload["text"] = re.sub(r"<[^>]+>", "", text)[:4000]
+                    payload["text"] = re.sub(r"<[^>]+>", "", text)[:4090]
                     res = await self._api_call(c, token, "sendMessage", payload, timeout=20.0)
                 else:
                     raise
@@ -265,6 +334,25 @@ class TelegramBotService:
             if owns:
                 await c.aclose()
 
+    async def clear_reply_markup(
+        self,
+        chat_id: str,
+        message_id: int,
+        *,
+        token: str,
+        client: httpx.AsyncClient,
+    ) -> None:
+        try:
+            await self._api_call(
+                client,
+                token,
+                "editMessageReplyMarkup",
+                {"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}},
+                timeout=15.0,
+            )
+        except Exception:
+            pass
+
     async def edit_message(
         self,
         chat_id: str,
@@ -278,7 +366,7 @@ class TelegramBotService:
         payload: dict[str, Any] = {
             "chat_id": chat_id,
             "message_id": message_id,
-            "text": text[:4000],
+            "text": text[:4090],
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
@@ -295,21 +383,23 @@ class TelegramBotService:
         *,
         reply_markup: dict[str, Any] | None = None,
         job_id: str | None = None,
+        track_approval_kind: str | None = None,
         require_flag: str | None = None,
         settings: Settings | None = None,
-    ) -> None:
+    ) -> list[tuple[str, int]]:
         cfg_settings = settings or get_settings()
         vault = CredentialVault(cfg_settings.vault_master_key)
         sf = get_session_factory()
         async with sf() as db:
             tcfg = await load_telegram_config(db, vault, include_secret=True)
         if not tcfg["enabled"] or not tcfg.get("bot_token") or not tcfg["allowed_chat_ids"]:
-            return
+            return []
         if require_flag and not tcfg.get(require_flag, True):
-            return
+            return []
+        sent: list[tuple[str, int]] = []
         async with httpx.AsyncClient(timeout=20.0) as client:
             for cid in tcfg["allowed_chat_ids"]:
-                await self.send_message(
+                mid = await self.send_message(
                     cid,
                     text,
                     token=tcfg["bot_token"],
@@ -317,24 +407,99 @@ class TelegramBotService:
                     job_id=job_id,
                     client=client,
                 )
+                if mid:
+                    sent.append((str(cid), mid))
+                    if job_id and track_approval_kind:
+                        self._pending_approval_msgs.setdefault(job_id, []).append((str(cid), mid, track_approval_kind))
+        return sent
+
+    async def broadcast_chunked(
+        self,
+        *,
+        header_html: str,
+        body_md: str,
+        footer_html: str = "",
+        use_expandable_quote: bool = False,
+        reply_markup: dict[str, Any] | None = None,
+        job_id: str | None = None,
+        track_approval_kind: str | None = None,
+        require_flag: str | None = None,
+        settings: Settings | None = None,
+    ) -> list[tuple[str, int]]:
+        """Send full Markdown content across 1..N Telegram messages with zero truncation."""
+        chunks = split_markdown_chunks(body_md, max_chars=2600)
+        messages: list[str] = []
+        if not chunks:
+            parts = [p for p in (header_html, footer_html) if p]
+            messages.append("\n\n".join(parts))
+        elif len(chunks) == 1:
+            body_html = md_to_tg_html(chunks[0])
+            if use_expandable_quote and len(body_html) > 600:
+                body_block = f"<blockquote expandable>{body_html}</blockquote>"
+            else:
+                body_block = body_html
+            parts = [p for p in (header_html, body_block, footer_html) if p]
+            messages.append("\n\n".join(parts))
+        else:
+            total = len(chunks)
+            for idx, ch in enumerate(chunks, start=1):
+                body_html = md_to_tg_html(ch)
+                if idx == 1:
+                    msg = f"{header_html}  <i>(1/{total})</i>\n\n{body_html}"
+                elif idx == total:
+                    tail = f"\n\n{footer_html}" if footer_html else ""
+                    msg = f"<i>({idx}/{total})</i>\n\n{body_html}{tail}"
+                else:
+                    msg = f"<i>({idx}/{total})</i>\n\n{body_html}"
+                messages.append(msg)
+
+        cfg_settings = settings or get_settings()
+        vault = CredentialVault(cfg_settings.vault_master_key)
+        sf = get_session_factory()
+        async with sf() as db:
+            tcfg = await load_telegram_config(db, vault, include_secret=True)
+        if not tcfg["enabled"] or not tcfg.get("bot_token") or not tcfg["allowed_chat_ids"]:
+            return []
+        if require_flag and not tcfg.get(require_flag, True):
+            return []
+
+        sent: list[tuple[str, int]] = []
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for cid in tcfg["allowed_chat_ids"]:
+                last_mid: int | None = None
+                for idx, msg_text in enumerate(messages):
+                    is_last = idx == len(messages) - 1
+                    mid = await self.send_message(
+                        cid,
+                        msg_text,
+                        token=tcfg["bot_token"],
+                        reply_markup=reply_markup if is_last else None,
+                        job_id=job_id,
+                        client=client,
+                    )
+                    if mid:
+                        last_mid = mid
+                        sent.append((str(cid), mid))
+                if last_mid and job_id and track_approval_kind:
+                    self._pending_approval_msgs.setdefault(job_id, []).append((str(cid), last_mid, track_approval_kind))
+        return sent
 
     async def handle_job_event(self, event_kind: str, payload: dict[str, Any]) -> None:
-        """Hook called by AIUpgradeManager when a job needs approval, asks a question, or finishes."""
+        """Hook called by AIUpgradeManager when a job needs approval, gets answered, or finishes."""
         job_id = str(payload.get("job_id") or "")
         short_id = job_id[:8]
         target = _esc(payload.get("target_name") or "target")
 
         if event_kind == "approval_needed":
             action = payload.get("action") or {}
-            kind = action.get("kind")
+            kind = str(action.get("kind") or "approval")
             if kind == "plan_approval":
-                plan_html = md_to_tg_html(str(action.get("plan_preview") or ""), max_len=1800)
-                text = (
+                plan_md = str(action.get("plan_preview") or "")
+                header = (
                     f"📋 <b>Upgrade Plan Ready</b>\n"
-                    f"<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>\n\n"
-                    f"<blockquote expandable>{plan_html}</blockquote>\n\n"
-                    f"<i>Review the plan above and tap to start. Non-destructive steps run automatically.</i>"
+                    f"<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>"
                 )
+                footer = "<i>Review the full plan above and tap to start. Non-blocked steps run automatically.</i>"
                 kb = {
                     "inline_keyboard": [
                         [
@@ -343,24 +508,41 @@ class TelegramBotService:
                         ]
                     ]
                 }
-                await self.broadcast(text, reply_markup=kb, job_id=job_id, require_flag="notify_job_events")
+                await self.broadcast_chunked(
+                    header_html=header,
+                    body_md=plan_md,
+                    footer_html=footer,
+                    use_expandable_quote=True,
+                    reply_markup=kb,
+                    job_id=job_id,
+                    track_approval_kind=kind,
+                    require_flag="notify_job_events",
+                )
 
             elif kind == "agent_question":
-                question_html = md_to_tg_html(str(action.get("description") or "AI needs your input."), max_len=1200)
+                question_md = str(action.get("description") or "AI needs your input.")
                 options = list(action.get("options") or [])
-                text = (
+                header = (
                     f"❓ <b>Input Needed</b>\n"
-                    f"<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>\n\n"
-                    f"{question_html}\n\n"
-                    f"<i>Tap an option below, or swipe-reply to this message with custom instructions.</i>"
+                    f"<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>"
                 )
+                footer = "<i>Tap an option below, or swipe-reply to this message with custom instructions.</i>"
                 rows = []
                 for idx, opt in enumerate(options[:5]):
                     cb_key = f"opt:{short_id}:{idx}"
                     self._option_cache[cb_key] = (job_id, str(opt))
                     rows.append([{"text": f"▸ {str(opt)[:55]}", "callback_data": cb_key}])
                 kb = {"inline_keyboard": rows} if rows else None
-                await self.broadcast(text, reply_markup=kb, job_id=job_id, require_flag="notify_job_events")
+                await self.broadcast_chunked(
+                    header_html=header,
+                    body_md=question_md,
+                    footer_html=footer,
+                    use_expandable_quote=False,
+                    reply_markup=kb,
+                    job_id=job_id,
+                    track_approval_kind=kind,
+                    require_flag="notify_job_events",
+                )
 
             else:
                 cmd = _esc(action.get("command") or action.get("path") or action.get("title") or "Action")
@@ -381,9 +563,61 @@ class TelegramBotService:
                         ]
                     ]
                 }
-                await self.broadcast(text, reply_markup=kb, job_id=job_id, require_flag="notify_job_events")
+                await self.broadcast(
+                    text,
+                    reply_markup=kb,
+                    job_id=job_id,
+                    track_approval_kind=kind,
+                    require_flag="notify_job_events",
+                )
+
+        elif event_kind == "approval_resolved":
+            source = str(payload.get("source") or "web")
+            pending_msgs = self._pending_approval_msgs.pop(job_id, [])
+            if source == "telegram":
+                # If resolved by swipe-reply in Telegram, still clear stale inline buttons from the prompt
+                if pending_msgs:
+                    await self._clear_pending_buttons(pending_msgs)
+                return
+
+            # Resolved in Web UI: clear stale buttons on Telegram prompt(s) and post a threaded reply!
+            kind = str(payload.get("kind") or "")
+            approved = bool(payload.get("approved", True))
+            feedback = str(payload.get("feedback") or "").strip()
+
+            if kind == "agent_question":
+                reply_body = md_to_tg_html(feedback) if feedback else ("<i>Approved</i>" if approved else "<i>Rejected</i>")
+                sync_text = (
+                    f"💬 <b>Answered in Web UI</b>\n"
+                    f"<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>\n\n"
+                    f"<blockquote>{reply_body}</blockquote>"
+                )
+            elif kind == "plan_approval":
+                badge = "✅ <b>Plan Approved in Web UI</b>" if approved else "❌ <b>Plan Cancelled in Web UI</b>"
+                extra = f"\n\n<blockquote>{_esc(feedback)}</blockquote>" if feedback else ""
+                sync_text = f"{badge}\n<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>{extra}"
+            else:
+                badge = "✅ <b>Approved in Web UI</b>" if approved else "❌ <b>Rejected in Web UI</b>"
+                extra = f"\n\n<blockquote>{_esc(feedback)}</blockquote>" if feedback else ""
+                sync_text = f"{badge}\n<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>{extra}"
+
+            await self._sync_reply_to_telegram(pending_msgs, sync_text, job_id=job_id)
+
+        elif event_kind == "operator_chat":
+            if str(payload.get("source") or "web") == "telegram":
+                return
+            msg_text = str(payload.get("message") or "").strip()
+            if not msg_text:
+                return
+            sync_text = (
+                f"💬 <b>Operator Reply (Web UI)</b>\n"
+                f"<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>\n\n"
+                f"<blockquote>{_esc(msg_text)}</blockquote>"
+            )
+            await self.broadcast(sync_text, job_id=job_id, require_flag="notify_job_events")
 
         elif event_kind == "job_finished":
+            self._pending_approval_msgs.pop(job_id, None)
             raw_status = str(payload.get("status") or "completed").lower()
             icon = _JOB_ICON.get(raw_status, "ℹ️")
             title_map = {
@@ -393,7 +627,7 @@ class TelegramBotService:
                 "rolled_back": "Upgrade Rolled Back",
             }
             title = title_map.get(raw_status, f"Upgrade {raw_status.title()}")
-            summary_html = md_to_tg_html(str(payload.get("summary") or ""), max_len=1400)
+            summary_md = str(payload.get("summary") or "")
             diff = payload.get("diff_summary") or {}
             upg_cnt = len(diff.get("upgraded_packages") or [])
             res_cnt = len(diff.get("resolved_cves") or [])
@@ -401,13 +635,10 @@ class TelegramBotService:
             if upg_cnt or res_cnt:
                 stats = f"\n📦 <b>{upg_cnt}</b> pkg(s) upgraded  •  🛡 <b>{res_cnt}</b> CVE(s) resolved"
 
-            body = f"\n\n<blockquote expandable>{summary_html}</blockquote>" if summary_html else ""
-            text = (
+            header = (
                 f"{icon} <b>{title}</b>\n"
-                f"<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>"
-                f"{stats}{body}"
+                f"<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>{stats}"
             )
-            kb = None
             if raw_status in ("failed", "cancelled"):
                 kb = {
                     "inline_keyboard": [
@@ -419,7 +650,14 @@ class TelegramBotService:
                 }
             else:
                 kb = {"inline_keyboard": [[{"text": "📊 Fleet Status", "callback_data": "nav:status"}]]}
-            await self.broadcast(text, reply_markup=kb, job_id=job_id, require_flag="notify_job_events")
+            await self.broadcast_chunked(
+                header_html=header,
+                body_md=summary_md,
+                use_expandable_quote=True,
+                reply_markup=kb,
+                job_id=job_id,
+                require_flag="notify_job_events",
+            )
 
         elif event_kind == "wave_halted":
             fid = _esc(str(payload.get("failed_job_id") or "")[:8])
@@ -438,6 +676,50 @@ class TelegramBotService:
                 ]
             }
             await self.broadcast(text, reply_markup=kb, require_flag="notify_job_events")
+
+    async def _clear_pending_buttons(self, pending_msgs: list[tuple[str, int, str]]) -> None:
+        cfg_settings = get_settings()
+        vault = CredentialVault(cfg_settings.vault_master_key)
+        sf = get_session_factory()
+        async with sf() as db:
+            tcfg = await load_telegram_config(db, vault, include_secret=True)
+        if not tcfg["enabled"] or not tcfg.get("bot_token"):
+            return
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for cid, mid, _ in pending_msgs:
+                await self.clear_reply_markup(cid, mid, token=tcfg["bot_token"], client=client)
+
+    async def _sync_reply_to_telegram(
+        self,
+        pending_msgs: list[tuple[str, int, str]],
+        sync_text: str,
+        *,
+        job_id: str,
+    ) -> None:
+        cfg_settings = get_settings()
+        vault = CredentialVault(cfg_settings.vault_master_key)
+        sf = get_session_factory()
+        async with sf() as db:
+            tcfg = await load_telegram_config(db, vault, include_secret=True)
+        if not tcfg["enabled"] or not tcfg.get("bot_token") or not tcfg["allowed_chat_ids"]:
+            return
+        if not tcfg.get("notify_job_events", True):
+            return
+
+        pending_by_chat: dict[str, int] = {cid: mid for cid, mid, _ in pending_msgs}
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for cid in tcfg["allowed_chat_ids"]:
+                reply_mid = pending_by_chat.get(str(cid))
+                if reply_mid:
+                    await self.clear_reply_markup(str(cid), reply_mid, token=tcfg["bot_token"], client=client)
+                await self.send_message(
+                    str(cid),
+                    sync_text,
+                    token=tcfg["bot_token"],
+                    reply_to_message_id=reply_mid,
+                    job_id=job_id,
+                    client=client,
+                )
 
     async def notify_sweep_findings(self, summary: dict[str, Any], urgent_cves: list[dict[str, Any]]) -> None:
         if not urgent_cves:
@@ -780,7 +1062,9 @@ class TelegramBotService:
             if not entry:
                 return "Option expired — reply directly to the message instead.", None, None
             job_id, opt_text = entry
-            ok = ai_upgrade_manager.submit_approval(job_id, ApprovalDecision(approved=True, feedback=opt_text))
+            ok = ai_upgrade_manager.submit_approval(
+                job_id, ApprovalDecision(approved=True, feedback=opt_text, source="telegram")
+            )
             if ok:
                 return (
                     f"Sent: {opt_text}",
@@ -798,7 +1082,7 @@ class TelegramBotService:
             return f"Job '{prefix}' not found.", None, None
 
         if action == "approve":
-            ok = ai_upgrade_manager.submit_approval(job_id, ApprovalDecision(approved=True))
+            ok = ai_upgrade_manager.submit_approval(job_id, ApprovalDecision(approved=True, source="telegram"))
             if ok:
                 return (
                     f"Approved job {job_id[:8]}",
@@ -808,7 +1092,9 @@ class TelegramBotService:
             return f"Job {job_id[:8]} is not waiting for approval.", None, None
 
         if action == "reject":
-            ok = ai_upgrade_manager.submit_approval(job_id, ApprovalDecision(approved=False, feedback="Cancelled via Telegram"))
+            ok = ai_upgrade_manager.submit_approval(
+                job_id, ApprovalDecision(approved=False, feedback="Cancelled via Telegram", source="telegram")
+            )
             if ok:
                 return (
                     f"Cancelled job {job_id[:8]}",
@@ -840,7 +1126,7 @@ class TelegramBotService:
     async def _reply_to_job(self, job_id: str, message: str) -> str:
         sf = get_session_factory()
         async with sf() as db:
-            delivered = await ai_upgrade_manager.submit_chat_message(db, job_id, message)
+            delivered = await ai_upgrade_manager.submit_chat_message(db, job_id, message, source="telegram")
         return (
             f"💬 Delivered to job <code>{job_id[:8]}</code>."
             if delivered

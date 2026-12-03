@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import difflib
 import json
+import re
+import time
 from typing import Any
 
 from openai import AsyncOpenAI
@@ -42,6 +44,41 @@ class ApprovalDecision:
     approved: bool
     edited_command: str | None = None
     feedback: str = ""
+    source: str = "web"
+
+
+_REBOOT_CMD_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:nohup\s+)?"
+    r"(?:(?:/usr/sbin/|/sbin/)?(?:reboot|shutdown\s+-[a-zA-Z]*r|poweroff|init\s+6)|systemctl\s+reboot)"
+    r"(?:\s|$|;|&|\|)"
+)
+
+
+def is_reboot_command(command: str) -> bool:
+    """Return True if the command actually invokes a system reboot (ignores paths like /var/run/reboot-required)."""
+    return bool(_REBOOT_CMD_RE.search(command or ""))
+
+
+def is_transient_ssh_error(exc: Exception) -> bool:
+    """Return True if an exception looks like an expected SSH disconnect/connection-refused during reboot or sshd reload."""
+    if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+        return True
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "connection refused",
+            "connection closed",
+            "connection lost",
+            "connection reset",
+            "disconnected",
+            "timed out",
+            "broken pipe",
+            "channel open",
+            "ssh",
+            "eof",
+        )
+    )
 
 
 @dataclass
@@ -50,6 +87,7 @@ class ActiveJobHandle:
     task: asyncio.Task[None] | None = None
     approval_event: asyncio.Event = field(default_factory=asyncio.Event)
     approval_decision: ApprovalDecision | None = None
+    awaiting_approval: bool = False
     chat_queue: asyncio.Queue[str] = field(default_factory=asyncio.Queue)
     paused: bool = False
     resume_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -230,7 +268,7 @@ class AIUpgradeRunner:
                                 "kind": "plan_approval",
                                 "title": "Approve Upgrade Plan",
                                 "description": "Review the AI-generated upgrade plan. Once approved, non-destructive steps will run automatically (the AI will still pause to ask if a non-interactive update isn't possible).",
-                                "plan_preview": plan_md[:1800],
+                                "plan_preview": plan_md,
                             },
                         )
                         if self.handle.aborted or not decision.approved:
@@ -432,14 +470,23 @@ class AIUpgradeRunner:
                         break
 
                 # --- PHASE 5: POST-UPGRADE VERIFICATION, DELTA RESCAN & DIFF SUMMARY ---
-                if final_status == "completed":
+                if final_status in ("completed", "partial"):
                     await self._set_status(db, job, "verifying", "Running post-upgrade inventory, CVE verification & diff summary...")
                     try:
                         inv = await connector.collect_inventory()
                         await self._replace_inventory(db, target, inv)
                         post_packages = {item.name: item.version for item in inv.items}
 
-                        orchestrator = HybridScanOrchestrator(self.settings)
+                        scanner_row = (
+                            await db.execute(select(AppSetting).where(AppSetting.key == "scanner_config"))
+                        ).scalar_one_or_none()
+                        scfg = scanner_row.value_json if (scanner_row and isinstance(scanner_row.value_json, dict)) else {}
+                        orchestrator = HybridScanOrchestrator(
+                            self.settings,
+                            osv_enabled=scfg.get("osv_enabled", True),
+                            trivy_enabled=scfg.get("trivy_enabled", True),
+                            trivy_server_url=scfg.get("trivy_server_url", self.settings.trivy_server_url),
+                        )
                         scan_run = await orchestrator.scan_target(target, db)
 
                         post_open_cves = {
@@ -662,13 +709,104 @@ class AIUpgradeRunner:
             async def _on_chunk(stream_name: str, chunk: str) -> None:
                 await self.hub.emit_stream_chunk(job.id, call_id, stream_name, chunk)
 
-            res = await connector.execute_command(
-                command,
-                timeout=timeout_sec,
-                sudo=sudo,
-                stream_callback=_on_chunk,
-            )
+            is_reboot = is_reboot_command(command)
+            res = None
+            conn_exc: Exception | None = None
+            try:
+                res = await connector.execute_command(
+                    command,
+                    timeout=timeout_sec,
+                    sudo=sudo,
+                    stream_callback=_on_chunk,
+                )
+            except Exception as exc:
+                conn_exc = exc
 
+            # Reboot commands naturally drop SSH (or return right before sshd stops):
+            # wait cleanly for the host to finish rebooting and come back online!
+            if is_reboot:
+                reconnected, elapsed = await self._wait_for_reconnect(
+                    db, job, connector, initial_wait_sec=12.0, timeout_sec=240.0, poll_interval_sec=5.0
+                )
+                if self.handle.aborted:
+                    return json.dumps({"ok": False, "error": "Aborted while waiting for reboot"}), None
+                if reconnected:
+                    await self._set_status(
+                        db,
+                        job,
+                        "upgrading",
+                        f"Target is back online after reboot ({elapsed:.0f}s); continuing verification...",
+                    )
+                    out_payload = {
+                        "call_id": call_id,
+                        "exit_code": 0,
+                        "rebooted": True,
+                        "reconnected_after_sec": round(elapsed, 1),
+                        "duration_ms": round(elapsed * 1000, 1),
+                        "stdout": (
+                            (res.stdout[-4000:] + "\n") if (res and res.stdout) else ""
+                        )
+                        + f"Host rebooted and SSH reconnected successfully after {elapsed:.0f}s.",
+                        "stderr": "",
+                    }
+                    await self.hub.emit_event(db, job.id, "tool_output", out_payload)
+                    return json.dumps(out_payload), None
+                err_msg = f"Target did not come back online within {elapsed:.0f}s after reboot."
+                out_payload = {"call_id": call_id, "exit_code": -1, "stdout": "", "stderr": err_msg}
+                await self.hub.emit_event(db, job.id, "tool_output", out_payload)
+                return json.dumps({"ok": False, "error": err_msg}), None
+
+            # Transient SSH disconnect / connection refused (e.g. immediately after reboot or sshd reload):
+            # wait for host to become reachable again and retry the command once before reporting to AI.
+            if conn_exc is not None:
+                if is_transient_ssh_error(conn_exc):
+                    reconnected, elapsed = await self._wait_for_reconnect(
+                        db,
+                        job,
+                        connector,
+                        initial_wait_sec=5.0,
+                        timeout_sec=180.0,
+                        poll_interval_sec=5.0,
+                        reason=f"Connection interrupted ({conn_exc}); waiting for target to become reachable again...",
+                    )
+                    if self.handle.aborted:
+                        return json.dumps({"ok": False, "error": "Aborted while reconnecting"}), None
+                    if reconnected:
+                        await self._set_status(
+                            db,
+                            job,
+                            "upgrading",
+                            f"Reconnected after {elapsed:.0f}s; retrying command...",
+                        )
+                        try:
+                            res = await connector.execute_command(
+                                command,
+                                timeout=timeout_sec,
+                                sudo=sudo,
+                                stream_callback=_on_chunk,
+                            )
+                            conn_exc = None
+                        except Exception as retry_exc:
+                            conn_exc = retry_exc
+
+                if conn_exc is not None:
+                    await self._set_status(
+                        db,
+                        job,
+                        "troubleshooting",
+                        f"Command connection error: {conn_exc}; AI entering troubleshooting mode...",
+                    )
+                    out_payload = {
+                        "call_id": call_id,
+                        "exit_code": -1,
+                        "duration_ms": 0,
+                        "stdout": "",
+                        "stderr": str(conn_exc),
+                    }
+                    await self.hub.emit_event(db, job.id, "tool_output", out_payload)
+                    return json.dumps({"ok": False, "error": str(conn_exc), **out_payload}), None
+
+            assert res is not None
             if not res.ok:
                 await self._set_status(
                     db,
@@ -790,7 +928,29 @@ class AIUpgradeRunner:
             await self.hub.emit_event(
                 db, job.id, "tool_call", {"call_id": call_id, "tool": tool_name, "services": services, "risk": "SAFE"}
             )
-            hres = await connector.check_health(services=services)
+            try:
+                hres = await connector.check_health(services=services)
+            except Exception as exc:
+                if is_transient_ssh_error(exc):
+                    reconnected, _ = await self._wait_for_reconnect(
+                        db,
+                        job,
+                        connector,
+                        initial_wait_sec=4.0,
+                        timeout_sec=120.0,
+                        poll_interval_sec=5.0,
+                        reason=f"Waiting for target to finish booting before health check ({exc})...",
+                    )
+                    if reconnected:
+                        hres = await connector.check_health(services=services)
+                    else:
+                        payload = {"healthy": False, "summary": f"Health check failed to reconnect: {exc}", "checks": []}
+                        await self.hub.emit_event(db, job.id, "tool_output", {"call_id": call_id, **payload})
+                        return json.dumps(payload), None
+                else:
+                    payload = {"healthy": False, "summary": f"Health check error: {exc}", "checks": []}
+                    await self.hub.emit_event(db, job.id, "tool_output", {"call_id": call_id, **payload})
+                    return json.dumps(payload), None
             payload = {"healthy": hres.healthy, "summary": hres.summary, "checks": hres.checks}
             await self.hub.emit_event(db, job.id, "tool_output", {"call_id": call_id, **payload})
             if not hres.healthy:
@@ -818,6 +978,51 @@ class AIUpgradeRunner:
 
         return json.dumps({"ok": False, "error": f"Unknown tool: {tool_name}"}), None
 
+    async def _wait_for_reconnect(
+        self,
+        db: AsyncSession,
+        job: UpgradeJob,
+        connector: Any,
+        *,
+        initial_wait_sec: float = 10.0,
+        timeout_sec: float = 240.0,
+        poll_interval_sec: float = 5.0,
+        reason: str = "Host is rebooting — waiting for SSH/target to come back online...",
+    ) -> tuple[bool, float]:
+        """Poll `connector.test_connection()` cleanly until the rebooted target accepts connections again."""
+        start = time.monotonic()
+        await self._set_status(db, job, "upgrading", reason)
+
+        # Abortable initial grace period so we don't connect right before sshd shuts down
+        waited = 0.0
+        while waited < initial_wait_sec:
+            if self.handle.aborted:
+                return False, time.monotonic() - start
+            step = min(1.0, initial_wait_sec - waited)
+            await asyncio.sleep(step)
+            waited += step
+
+        while True:
+            if self.handle.aborted:
+                return False, time.monotonic() - start
+            try:
+                chk = await connector.test_connection()
+                if chk.ok:
+                    return True, time.monotonic() - start
+            except Exception:
+                pass
+            elapsed = time.monotonic() - start
+            if elapsed >= timeout_sec:
+                return False, elapsed
+            rem = min(poll_interval_sec, timeout_sec - elapsed)
+            slept = 0.0
+            while slept < rem:
+                if self.handle.aborted:
+                    return False, time.monotonic() - start
+                s = min(1.0, rem - slept)
+                await asyncio.sleep(s)
+                slept += s
+
     async def _request_approval(
         self,
         db: AsyncSession,
@@ -829,6 +1034,7 @@ class AIUpgradeRunner:
     ) -> ApprovalDecision:
         self.handle.approval_decision = None
         self.handle.approval_event.clear()
+        self.handle.awaiting_approval = True
 
         job.status = status_name
         job.pending_action_json = action_payload
@@ -845,7 +1051,10 @@ class AIUpgradeRunner:
             },
         )
 
-        await self.handle.approval_event.wait()
+        try:
+            await self.handle.approval_event.wait()
+        finally:
+            self.handle.awaiting_approval = False
         decision = self.handle.approval_decision or ApprovalDecision(approved=False, feedback="Cancelled")
 
         job.pending_action_json = None
@@ -858,6 +1067,18 @@ class AIUpgradeRunner:
                 "approved": decision.approved,
                 "edited_command": decision.edited_command,
                 "feedback": decision.feedback,
+                "source": decision.source,
+            },
+        )
+        await self._notify(
+            "approval_resolved",
+            {
+                "job_id": job.id,
+                "target_name": target_name or job.target_id[:8],
+                "kind": action_payload.get("kind"),
+                "approved": decision.approved,
+                "feedback": decision.feedback,
+                "source": decision.source,
             },
         )
         return decision
@@ -1124,16 +1345,45 @@ class AIUpgradeManager:
         handle.approval_event.set()
         return True
 
-    async def submit_chat_message(self, db: AsyncSession, job_id: str, message: str) -> bool:
-        await job_event_hub.emit_event(db, job_id, "user_message", {"content": message})
+    async def submit_chat_message(
+        self,
+        db: AsyncSession,
+        job_id: str,
+        message: str,
+        *,
+        source: str = "web",
+    ) -> bool:
+        await job_event_hub.emit_event(db, job_id, "user_message", {"content": message, "source": source})
         handle = self._handles.get(job_id)
         if not handle:
             return False
-        await handle.chat_queue.put(message)
-        # If the agent is currently paused on a question, unblock with the user's reply
-        if not handle.approval_event.is_set():
-            handle.approval_decision = ApprovalDecision(approved=True, feedback=message)
+        # If the agent is currently paused on a question/approval, unblock with the user's reply
+        # (which will trigger `approval_resolved` and mirror the reply to Telegram automatically).
+        if handle.awaiting_approval:
+            handle.approval_decision = ApprovalDecision(approved=True, feedback=message, source=source)
             handle.approval_event.set()
+        else:
+            await handle.chat_queue.put(message)
+            if self._notifier and source != "telegram":
+                row = (
+                    await db.execute(
+                        select(Target.name)
+                        .join(UpgradeJob, UpgradeJob.target_id == Target.id)
+                        .where(UpgradeJob.id == job_id)
+                    )
+                ).first()
+                try:
+                    await self._notifier(
+                        "operator_chat",
+                        {
+                            "job_id": job_id,
+                            "target_name": row[0] if row else job_id[:8],
+                            "message": message,
+                            "source": source,
+                        },
+                    )
+                except Exception:
+                    pass
         return True
 
     def control_job(self, job_id: str, action: str, backup_id: str | None = None) -> bool:
