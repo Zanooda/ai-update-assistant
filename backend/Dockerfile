@@ -14,6 +14,7 @@ ARG HELM_VERSION=v3.22.1
 COPY --from=aquasec/trivy:0.77.0 /usr/local/bin/trivy /usr/local/bin/trivy
 RUN apt-get update && apt-get install -y --no-install-recommends \
       curl ca-certificates gnupg openssh-client \
+    && TARGETARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
     && curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" -o /usr/local/bin/kubectl \
     && echo "$(curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl.sha256")  /usr/local/bin/kubectl" | sha256sum -c - \
     && chmod +x /usr/local/bin/kubectl \
