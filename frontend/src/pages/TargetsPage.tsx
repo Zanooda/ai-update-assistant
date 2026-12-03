@@ -1,0 +1,771 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  CheckCircle2,
+  PackageSearch,
+  Pencil,
+  Plus,
+  ShieldAlert,
+  Trash2,
+  Wifi,
+  XCircle,
+} from 'lucide-react';
+import { api } from '../api/client';
+import { JumphostChainPill, StatusBadge, TargetTypeIcon } from '../components/Badges';
+import type {
+  AutonomyMode,
+  AutoRemediateSeverity,
+  ConnectionTestResponse,
+  Credential,
+  Target,
+  TargetType,
+} from '../types';
+
+export function TargetsPage() {
+  const [targets, setTargets] = useState<Target[]>([]);
+  const [creds, setCreds] = useState<Credential[]>([]);
+  const [showModal, setShowModal] = useState(false);
+  const [editingTarget, setEditingTarget] = useState<Target | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importFormat, setImportFormat] = useState<'ssh_config' | 'ansible'>('ssh_config');
+  const [importContent, setImportContent] = useState('');
+  const [importCredId, setImportCredId] = useState('');
+  const [importMsg, setImportMsg] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, ConnectionTestResponse>>({});
+  const [error, setError] = useState('');
+
+  // Form state
+  const [name, setName] = useState('');
+  const [targetType, setTargetType] = useState<TargetType>('linux_ssh');
+  const [description, setDescription] = useState('');
+  const [credentialId, setCredentialId] = useState('');
+  const [jumphostId, setJumphostId] = useState('');
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('22');
+  const [username, setUsername] = useState('');
+  const [k8sMode, setK8sMode] = useState('direct');
+  const [bastionKubePath, setBastionKubePath] = useState('');
+  const [autonomyMode, setAutonomyMode] = useState<AutonomyMode>('plan_approval');
+  const [tags, setTags] = useState('');
+
+  // Auto-remediation policy state
+  const [autoRemEnabled, setAutoRemEnabled] = useState(false);
+  const [autoRemMode, setAutoRemMode] = useState<AutonomyMode>('plan_approval');
+  const [autoRemMinSev, setAutoRemMinSev] = useState<AutoRemediateSeverity>('HIGH');
+  const [autoRemKevOnly, setAutoRemKevOnly] = useState(false);
+  const [autoRemBackup, setAutoRemBackup] = useState(false);
+  const [autoRemInstructions, setAutoRemInstructions] = useState('');
+
+  // Optional Hypervisor VM link
+  const [hyperCredId, setHyperCredId] = useState('');
+  const [pveNode, setPveNode] = useState('pve');
+  const [pveVmid, setPveVmid] = useState('');
+  const [pveVmType, setPveVmType] = useState('qemu');
+  const [hetznerServerId, setHetznerServerId] = useState('');
+
+  const load = async () => {
+    try {
+      const [t, c] = await Promise.all([api.listTargets(), api.listCredentials()]);
+      setTargets(t);
+      setCreds(c);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const sshCreds = creds.filter((c) => c.kind === 'ssh');
+  const hyperCreds = creds.filter((c) => c.kind === 'hypervisor_proxmox' || c.kind === 'hypervisor_hetzner');
+  const selectedHyperCred = hyperCreds.find((c) => c.id === hyperCredId);
+
+  const primaryCredChoices =
+    targetType === 'kubernetes'
+      ? creds.filter((c) => c.kind === 'kubeconfig' || c.kind === 'ssh')
+      : sshCreds;
+
+  const openCreateModal = () => {
+    setEditingTarget(null);
+    setName('');
+    setTargetType('linux_ssh');
+    setDescription('');
+    setCredentialId('');
+    setJumphostId('');
+    setHost('');
+    setPort('22');
+    setUsername('');
+    setK8sMode('direct');
+    setBastionKubePath('');
+    setAutonomyMode('plan_approval');
+    setTags('');
+    setAutoRemEnabled(false);
+    setAutoRemMode('plan_approval');
+    setAutoRemMinSev('HIGH');
+    setAutoRemKevOnly(false);
+    setAutoRemBackup(false);
+    setAutoRemInstructions('');
+    setHyperCredId('');
+    setPveNode('pve');
+    setPveVmid('');
+    setPveVmType('qemu');
+    setHetznerServerId('');
+    setShowModal(true);
+  };
+
+  const openEditModal = (t: Target) => {
+    setEditingTarget(t);
+    setName(t.name);
+    setTargetType(t.target_type);
+    setDescription(t.description || '');
+    setCredentialId(t.credential_id || '');
+    setJumphostId(t.jumphost_credential_id || '');
+    setHost(t.connection_config_json?.host || '');
+    setPort(String(t.connection_config_json?.port || 22));
+    setUsername(t.connection_config_json?.username || '');
+    setK8sMode(t.connection_config_json?.k8s_mode || 'direct');
+    setBastionKubePath(t.connection_config_json?.bastion_kubeconfig_path || '');
+    setAutonomyMode(t.autonomy_mode);
+    setTags((t.tags_json || []).join(', '));
+    const ap = t.auto_remediate_policy_json || {};
+    setAutoRemEnabled(Boolean(ap.enabled));
+    setAutoRemMode((ap.autonomy_mode as AutonomyMode) || t.autonomy_mode || 'plan_approval');
+    setAutoRemMinSev((ap.min_severity as AutoRemediateSeverity) || 'HIGH');
+    setAutoRemKevOnly(Boolean(ap.kev_only));
+    setAutoRemBackup(Boolean(ap.require_backup));
+    setAutoRemInstructions(ap.user_instructions || '');
+    setHyperCredId(t.hypervisor_credential_id || '');
+    setPveNode(t.hypervisor_config_json?.node || 'pve');
+    setPveVmid(t.hypervisor_config_json?.vmid || '');
+    setPveVmType(t.hypervisor_config_json?.vm_type || 'qemu');
+    setHetznerServerId(t.hypervisor_config_json?.server_id || '');
+    setShowModal(true);
+  };
+
+  const handleSaveTarget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const connection_config: Record<string, any> = {};
+    if (targetType === 'linux_ssh' || targetType === 'docker_host') {
+      if (host.trim()) connection_config.host = host.trim();
+      if (port.trim()) connection_config.port = Number(port) || 22;
+      if (username.trim()) connection_config.username = username.trim();
+    } else if (targetType === 'kubernetes') {
+      connection_config.k8s_mode = k8sMode;
+      if (bastionKubePath.trim()) connection_config.bastion_kubeconfig_path = bastionKubePath.trim();
+      if (host.trim()) connection_config.host = host.trim();
+    }
+
+    let hypervisor_config: Record<string, any> = {};
+    if (selectedHyperCred?.kind === 'hypervisor_proxmox') {
+      hypervisor_config = { provider: 'proxmox', node: pveNode, vmid: pveVmid, vm_type: pveVmType };
+    } else if (selectedHyperCred?.kind === 'hypervisor_hetzner') {
+      hypervisor_config = { provider: 'hetzner', server_id: hetznerServerId };
+    }
+
+    const parsedTags = tags
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
+
+    const auto_remediate_policy = {
+      enabled: autoRemEnabled,
+      autonomy_mode: autoRemMode,
+      min_severity: autoRemMinSev,
+      kev_only: autoRemKevOnly,
+      require_backup: autoRemBackup,
+      user_instructions: autoRemInstructions.trim(),
+    };
+
+    try {
+      if (editingTarget) {
+        await api.updateTarget(editingTarget.id, {
+          name: name.trim(),
+          description: description.trim(),
+          credential_id: credentialId || null,
+          jumphost_credential_id: jumphostId || null,
+          clear_jumphost: !jumphostId,
+          connection_config,
+          hypervisor_credential_id: hyperCredId || null,
+          clear_hypervisor: !hyperCredId,
+          hypervisor_config,
+          autonomy_mode: autonomyMode,
+          auto_remediate_policy,
+          tags: parsedTags,
+        });
+      } else {
+        await api.createTarget({
+          name: name.trim(),
+          target_type: targetType,
+          description: description.trim(),
+          credential_id: credentialId || null,
+          jumphost_credential_id: jumphostId || null,
+          connection_config,
+          hypervisor_credential_id: hyperCredId || null,
+          hypervisor_config,
+          autonomy_mode: autonomyMode,
+          auto_remediate_policy,
+          tags: parsedTags,
+        });
+      }
+      setShowModal(false);
+      setEditingTarget(null);
+      await load();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const handleAction = async (id: string, action: 'test' | 'inventory' | 'scan') => {
+    setBusyId(`${id}:${action}`);
+    setError('');
+    try {
+      if (action === 'test') {
+        const res = await api.testTarget(id);
+        setTestResults((p) => ({ ...p, [id]: res }));
+      } else if (action === 'inventory') {
+        await api.collectInventory(id);
+      } else {
+        await api.scanTarget(id);
+      }
+      await load();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!confirm('Remove this target and its inventory/CVE history?')) return;
+    setBusyId(`${id}:delete`);
+    try {
+      await api.deleteTarget(id);
+      await load();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setImportMsg('');
+    try {
+      const res = await api.importTargets({
+        format: importFormat,
+        content: importContent,
+        default_credential_id: importCredId || null,
+        autonomy_mode: 'plan_approval',
+      });
+      setImportMsg(`Imported ${res.created_count} target(s)${res.skipped_count ? ` (${res.skipped_count} skipped as duplicates)` : ''}.`);
+      setImportContent('');
+      await load();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const inputCls =
+    'w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600';
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Systems & Targets</h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Connect Linux hosts, Docker hosts, and Kubernetes/Helm clusters directly or through SSH jumphosts.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => {
+              setImportMsg('');
+              setShowImportModal(true);
+            }}
+            className="px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300"
+          >
+            Import SSH / Ansible
+          </button>
+          <button
+            onClick={openCreateModal}
+            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-2"
+          >
+            <Plus className="w-4 h-4" />
+            Add Target
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>
+      )}
+
+      <div className="space-y-3">
+        {targets.length === 0 ? (
+          <div className="p-10 rounded-xl bg-white border border-slate-200 text-center text-sm text-slate-500">
+            No targets configured yet. Click <span className="text-slate-900 font-semibold">Add Target</span> to connect your first server, Docker host, or Kubernetes cluster.
+          </div>
+        ) : (
+          targets.map((t) => {
+            const tr = testResults[t.id];
+            const crit = t.vuln_counts.CRITICAL || 0;
+            const high = t.vuln_counts.HIGH || 0;
+            const med = t.vuln_counts.MEDIUM || 0;
+            return (
+              <div key={t.id} className="p-5 rounded-xl bg-white border border-slate-200 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+                      <TargetTypeIcon type={t.target_type} className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <Link
+                          to={`/targets/${t.id}`}
+                          className="font-semibold text-base text-slate-900 hover:text-blue-700 transition-colors"
+                        >
+                          {t.name}
+                        </Link>
+                        <StatusBadge status={t.status} />
+                        <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                          {t.target_type}
+                        </span>
+                        <span className="text-[11px] px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                          AI: {t.autonomy_mode}
+                        </span>
+                        {t.auto_remediate_policy_json?.enabled && (
+                          <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">
+                            Auto-Patch: {t.auto_remediate_policy_json.autonomy_mode || 'plan_approval'} · ≥
+                            {t.auto_remediate_policy_json.min_severity || 'HIGH'}
+                            {t.auto_remediate_policy_json.kev_only ? ' · KEV' : ''}
+                          </span>
+                        )}
+                        {t.os_info_json.reboot_required && (
+                          <span className="text-[11px] px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-medium">
+                            Reboot Required
+                          </span>
+                        )}
+                        {Number(t.os_info_json.obsolete_count || 0) > 0 && (
+                          <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                            {t.os_info_json.obsolete_count} obsolete pkgs
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 mt-1 text-xs text-slate-500">
+                        <span>{t.os_info_json.pretty_name || t.connection_config_json.host || 'Not inventoried yet'}</span>
+                        <JumphostChainPill chain={t.jumphost_chain} targetLabel={t.name} />
+                        {t.hypervisor_credential_id && (
+                          <span className="text-teal-700 text-[11px] font-medium">
+                            VM Snapshot: {t.hypervisor_config_json.provider}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-mono font-medium">
+                      <span className="text-slate-600">PKG:{t.software_count}</span>
+                      <span className="text-red-700">C:{crit}</span>
+                      <span className="text-orange-700">H:{high}</span>
+                      <span className="text-amber-700">M:{med}</span>
+                    </div>
+
+                    <button
+                      onClick={() => handleAction(t.id, 'test')}
+                      disabled={busyId !== null}
+                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center gap-1.5"
+                    >
+                      <Wifi className="w-3.5 h-3.5" />
+                      {busyId === `${t.id}:test` ? '...' : 'Test'}
+                    </button>
+                    <button
+                      onClick={() => handleAction(t.id, 'inventory')}
+                      disabled={busyId !== null}
+                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center gap-1.5"
+                    >
+                      <PackageSearch className="w-3.5 h-3.5" />
+                      {busyId === `${t.id}:inventory` ? 'Collecting...' : 'Inventory'}
+                    </button>
+                    <button
+                      onClick={() => handleAction(t.id, 'scan')}
+                      disabled={busyId !== null}
+                      className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-700 border border-blue-200 flex items-center gap-1.5"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      {busyId === `${t.id}:scan` ? 'Scanning...' : 'Scan CVEs'}
+                    </button>
+                    <Link
+                      to={`/targets/${t.id}`}
+                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
+                    >
+                      Open
+                    </Link>
+                    <button
+                      onClick={() => openEditModal(t)}
+                      title="Edit target"
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-blue-700 hover:bg-slate-100"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => handleDelete(t.id)}
+                      disabled={busyId === `${t.id}:delete`}
+                      title="Delete target"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {tr && (
+                  <div
+                    className={`p-3 rounded-lg text-xs border ${
+                      tr.ok
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-red-50 border-red-200 text-red-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-medium">
+                      {tr.ok ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
+                      {tr.message} {tr.latency_ms ? `(${tr.latency_ms}ms)` : ''}
+                    </div>
+                    {tr.hops.length > 0 && (
+                      <div className="mt-1.5 space-y-0.5 text-[11px] font-mono">
+                        {tr.hops.map((h, idx) => (
+                          <div key={idx}>
+                            Hop {idx + 1}: {h.name} ({h.host}:{h.port}) — {h.ok ? `${h.latency_ms}ms` : h.error}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Import SSH Config / Ansible Modal */}
+      {showImportModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-xl bg-white border border-slate-200 rounded-2xl p-6 shadow-xl my-8">
+            <h2 className="text-lg font-bold text-slate-900 mb-1">Import Targets from SSH Config or Ansible</h2>
+            <p className="text-xs text-slate-500 mb-4">
+              Paste your <code>~/.ssh/config</code> (auto-matches <code>ProxyJump</code> to Vault SSH bastions) or an Ansible YAML/INI inventory.
+            </p>
+            <form onSubmit={handleImport} className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Format</label>
+                  <select
+                    value={importFormat}
+                    onChange={(e) => setImportFormat(e.target.value as 'ssh_config' | 'ansible')}
+                    className={inputCls}
+                  >
+                    <option value="ssh_config">OpenSSH ~/.ssh/config</option>
+                    <option value="ansible">Ansible Inventory (YAML or INI)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Default SSH Credential</label>
+                  <select value={importCredId} onChange={(e) => setImportCredId(e.target.value)} className={inputCls}>
+                    <option value="">Assign later</option>
+                    {sshCreds.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Configuration Content</label>
+                <textarea
+                  required
+                  rows={9}
+                  value={importContent}
+                  onChange={(e) => setImportContent(e.target.value)}
+                  placeholder={
+                    importFormat === 'ssh_config'
+                      ? 'Host app-01\n  HostName 10.0.1.25\n  User ubuntu\n  ProxyJump eu-bastion'
+                      : '[webservers]\nweb-01 ansible_host=10.0.1.10 ansible_user=ubuntu'
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+                />
+              </div>
+              {importMsg && (
+                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                  {importMsg}
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="px-4 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
+                >
+                  Import Hosts
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Target Modal */}
+      {showModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl p-6 shadow-xl my-8">
+            <h2 className="text-lg font-bold text-slate-900 mb-4">
+              {editingTarget ? `Edit Target — ${editingTarget.name}` : 'Add Managed System / Target'}
+            </h2>
+            <form onSubmit={handleSaveTarget} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">System Name</label>
+                  <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. prod-k8s-eu or db-node-01" className={inputCls} />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Connector Type</label>
+                  <select
+                    value={targetType}
+                    disabled={Boolean(editingTarget)}
+                    onChange={(e) => {
+                      setTargetType(e.target.value as TargetType);
+                      setCredentialId('');
+                    }}
+                    className={`${inputCls} disabled:bg-slate-100 disabled:text-slate-500`}
+                  >
+                    <option value="linux_ssh">Linux Host (SSH)</option>
+                    <option value="docker_host">Docker / Compose Host (SSH)</option>
+                    <option value="kubernetes">Kubernetes Cluster (Helm + Manual)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Primary Credential</label>
+                  <select value={credentialId} onChange={(e) => setCredentialId(e.target.value)} className={inputCls}>
+                    <option value="">Select credential from Vault...</option>
+                    {primaryCredChoices.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.kind})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    SSH Jumphost / Bastion Override (optional)
+                  </label>
+                  <select value={jumphostId} onChange={(e) => setJumphostId(e.target.value)} className={inputCls}>
+                    <option value="">Inherit from credential / Direct</option>
+                    {sshCreds.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.metadata_json.host || '?'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {(targetType === 'linux_ssh' || targetType === 'docker_host') && (
+                <div className="grid grid-cols-3 gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="col-span-2">
+                    <label className="block text-xs text-slate-600 mb-1">Host / Private IP (overrides credential)</label>
+                    <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="10.0.5.12 or app.internal" className={inputCls} />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">SSH Port</label>
+                    <input value={port} onChange={(e) => setPort(e.target.value)} className={inputCls} />
+                  </div>
+                  <div className="col-span-3">
+                    <label className="block text-xs text-slate-600 mb-1">SSH Username override (optional)</label>
+                    <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Leave empty to use credential's username" className={inputCls} />
+                  </div>
+                </div>
+              )}
+
+              {targetType === 'kubernetes' && (
+                <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Kubernetes Connection Mode</label>
+                    <select value={k8sMode} onChange={(e) => setK8sMode(e.target.value)} className={inputCls}>
+                      <option value="direct">Direct Kubeconfig (API server directly reachable)</option>
+                      <option value="ssh_tunnel">SSH-Tunneled Kubeconfig (auto-forward private API via Jumphost)</option>
+                      <option value="ssh_bastion_cli">Bastion CLI (run kubectl/helm directly on SSH bastion/control-plane)</option>
+                    </select>
+                  </div>
+                  {k8sMode === 'ssh_bastion_cli' && (
+                    <div>
+                      <label className="block text-xs text-slate-600 mb-1">Remote KUBECONFIG path (optional)</label>
+                      <input value={bastionKubePath} onChange={(e) => setBastionKubePath(e.target.value)} placeholder="/etc/rancher/k3s/k3s.yaml or ~/.kube/config" className={inputCls} />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-xs font-semibold text-teal-800">
+                  Pre-Upgrade VM Snapshot Integration (Optional)
+                </div>
+                <select value={hyperCredId} onChange={(e) => setHyperCredId(e.target.value)} className={inputCls}>
+                  <option value="">None (use Host / Docker / K8s native backups)</option>
+                  {hyperCreds.map((hc) => (
+                    <option key={hc.id} value={hc.id}>
+                      {hc.name} ({hc.kind})
+                    </option>
+                  ))}
+                </select>
+
+                {selectedHyperCred?.kind === 'hypervisor_proxmox' && (
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <input value={pveNode} onChange={(e) => setPveNode(e.target.value)} placeholder="PVE Node (pve)" className={inputCls} />
+                    <input value={pveVmid} onChange={(e) => setPveVmid(e.target.value)} placeholder="VMID (e.g. 104)" className={inputCls} />
+                    <select value={pveVmType} onChange={(e) => setPveVmType(e.target.value)} className={inputCls}>
+                      <option value="qemu">QEMU VM</option>
+                      <option value="lxc">LXC Container</option>
+                    </select>
+                  </div>
+                )}
+
+                {selectedHyperCred?.kind === 'hypervisor_hetzner' && (
+                  <input value={hetznerServerId} onChange={(e) => setHetznerServerId(e.target.value)} placeholder="Hetzner Cloud Server ID (e.g. 12345678)" className={inputCls} />
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Default AI Autonomy Mode</label>
+                  <select value={autonomyMode} onChange={(e) => setAutonomyMode(e.target.value as AutonomyMode)} className={inputCls}>
+                    <option value="plan_approval">Approve Plan Only (default — auto-runs non-destructive steps)</option>
+                    <option value="autonomous">Fully Autonomous (no plan approval; runs end-to-end)</option>
+                    <option value="interactive">Step-by-Step (approve every command)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Tags (comma-separated)</label>
+                  <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="prod, eu-central, dmz" className={inputCls} />
+                </div>
+              </div>
+
+              {/* Automatic CVE Remediation Policy */}
+              <div className="space-y-3 p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200">
+                <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoRemEnabled}
+                    onChange={(e) => setAutoRemEnabled(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="text-emerald-950">Automatically remediate fixable CVEs after scans</strong>
+                    <span className="block text-[11px] text-slate-600 mt-0.5">
+                      Whenever a scheduled or manual CVE scan finds fixable vulnerabilities matching the policy below, automatically launch an AI remediation job.
+                    </span>
+                  </span>
+                </label>
+
+                {autoRemEnabled && (
+                  <div className="space-y-3 pt-1 border-t border-emerald-200/80">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Auto-Remediation Policy</label>
+                        <select
+                          value={autoRemMode}
+                          onChange={(e) => setAutoRemMode(e.target.value as AutonomyMode)}
+                          className={inputCls}
+                        >
+                          <option value="plan_approval">Approve Plan First (notifies via Web &amp; Telegram)</option>
+                          <option value="autonomous">Fully Auto-Approved (runs end-to-end automatically)</option>
+                          <option value="interactive">Step-by-Step (approve every command)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">Minimum Fixable Severity</label>
+                        <select
+                          value={autoRemMinSev}
+                          onChange={(e) => setAutoRemMinSev(e.target.value as AutoRemediateSeverity)}
+                          className={inputCls}
+                        >
+                          <option value="CRITICAL">CRITICAL only</option>
+                          <option value="HIGH">HIGH &amp; CRITICAL</option>
+                          <option value="MEDIUM">MEDIUM &amp; above</option>
+                          <option value="LOW">LOW &amp; above</option>
+                          <option value="ALL">All fixable CVEs</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700">
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={autoRemKevOnly}
+                          onChange={(e) => setAutoRemKevOnly(e.target.checked)}
+                        />
+                        <span>CISA KEV (actively exploited) only</span>
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={autoRemBackup}
+                          onChange={(e) => setAutoRemBackup(e.target.checked)}
+                        />
+                        <span>Require pre-upgrade snapshot/backup</span>
+                      </label>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Standing Instructions for Auto-Remediation (optional)
+                      </label>
+                      <input
+                        value={autoRemInstructions}
+                        onChange={(e) => setAutoRemInstructions(e.target.value)}
+                        placeholder="e.g. Never reboot automatically; keep existing config files on package updates"
+                        className={inputCls}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="px-4 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
+                >
+                  Save Target
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

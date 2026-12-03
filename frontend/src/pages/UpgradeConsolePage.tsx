@@ -1,0 +1,560 @@
+import { useEffect, useRef, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Bot,
+  Check,
+  DatabaseBackup,
+  Pause,
+  Play,
+  RotateCcw,
+  Send,
+  Square,
+  Terminal,
+  User,
+  X,
+} from 'lucide-react';
+import { api, createJobWebSocket } from '../api/client';
+import { RiskBadge, StatusBadge } from '../components/Badges';
+import type { BackupRecord, UpgradeEvent, UpgradeJob } from '../types';
+
+const PHASES = ['planning', 'backing_up', 'upgrading', 'verifying', 'completed'];
+
+export function UpgradeConsolePage() {
+  const { jobId } = useParams<{ jobId: string }>();
+  const [job, setJob] = useState<UpgradeJob | null>(null);
+  const [events, setEvents] = useState<UpgradeEvent[]>([]);
+  const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [liveStreams, setLiveStreams] = useState<Record<string, string>>({});
+  const [editedCommand, setEditedCommand] = useState('');
+  const [rejectFeedback, setRejectFeedback] = useState('');
+  const [resumeNote, setResumeNote] = useState('');
+  const [resuming, setResuming] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const [wsConnected, setWsConnected] = useState(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  const refreshJob = async () => {
+    if (!jobId) return;
+    const [j, b] = await Promise.all([api.getJob(jobId), api.getJobBackups(jobId)]);
+    setJob(j);
+    setBackups(b);
+    if (j.pending_action_json?.command) {
+      setEditedCommand(j.pending_action_json.command);
+    }
+  };
+
+  useEffect(() => {
+    if (!jobId) return;
+    refreshJob();
+
+    const ws = createJobWebSocket(jobId);
+    ws.onopen = () => setWsConnected(true);
+    ws.onclose = () => setWsConnected(false);
+    ws.onmessage = (msg) => {
+      try {
+        const data = JSON.parse(msg.data);
+        if (data.kind === 'replay') {
+          setEvents(data.events || []);
+        } else if (data.kind === 'event' && data.event) {
+          setEvents((prev) => {
+            if (prev.some((e) => e.id === data.event.id)) return prev;
+            return [...prev, data.event];
+          });
+          if (['status_change', 'approval_request', 'backup', 'plan', 'diff_summary'].includes(data.event.event_type)) {
+            refreshJob();
+          }
+        } else if (data.kind === 'stream_chunk') {
+          setLiveStreams((prev) => ({
+            ...prev,
+            [data.call_id]: (prev[data.call_id] || '') + data.chunk,
+          }));
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    };
+
+    const ping = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.send('ping');
+    }, 20000);
+
+    return () => {
+      clearInterval(ping);
+      ws.close();
+    };
+  }, [jobId]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [events.length]);
+
+  const handleApprove = async (approved: boolean) => {
+    if (!jobId) return;
+    await api.approveJob(
+      jobId,
+      approved,
+      approved && job?.pending_action_json?.kind === 'command_approval' ? editedCommand : undefined,
+      rejectFeedback
+    );
+    setRejectFeedback('');
+    await refreshJob();
+  };
+
+  const handleChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!jobId || !chatInput.trim()) return;
+    const text = chatInput.trim();
+    setChatInput('');
+    await api.sendJobMessage(jobId, text);
+  };
+
+  const handleControl = async (action: 'pause' | 'resume' | 'abort' | 'rollback', backupId?: string) => {
+    if (!jobId) return;
+    if (action === 'abort' && !confirm('Abort this active AI upgrade job immediately?')) return;
+    if (action === 'rollback' && !confirm('Trigger rollback to the selected pre-upgrade backup?')) return;
+    await api.controlJob(jobId, action, backupId);
+    await refreshJob();
+  };
+
+  const handleResumeStoppedJob = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!jobId) return;
+    setResuming(true);
+    try {
+      await api.resumeJob(jobId, resumeNote.trim());
+      setResumeNote('');
+      await refreshJob();
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  if (!job) return <div className="text-sm text-slate-500">Connecting to AI upgrade workbench...</div>;
+
+  const isTerminal = ['completed', 'failed', 'cancelled', 'rolled_back'].includes(job.status);
+  const pending = job.pending_action_json;
+
+  return (
+    <div className="space-y-5">
+      {/* Header & Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <Link to="/jobs" className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-900 mb-1.5">
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to AI Upgrades
+          </Link>
+          <div className="flex items-center gap-3 flex-wrap">
+            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <Bot className="w-5 h-5 text-blue-600" />
+              {job.target_name || job.target_id.slice(0, 8)}
+            </h1>
+            <StatusBadge status={job.status} />
+            <span className="text-xs px-2 py-0.5 rounded bg-white text-slate-700 border border-slate-300">
+              Mode: {job.autonomy_mode}
+            </span>
+            <span className={`text-[11px] flex items-center gap-1 ${wsConnected ? 'text-emerald-700' : 'text-slate-500'}`}>
+              <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+              {wsConnected ? 'Live stream' : 'Reconnecting'}
+            </span>
+          </div>
+        </div>
+
+        {!isTerminal && (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => handleControl('pause')}
+              className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center gap-1.5"
+            >
+              <Pause className="w-3.5 h-3.5" /> Pause
+            </button>
+            <button
+              onClick={() => handleControl('resume')}
+              className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center gap-1.5"
+            >
+              <Play className="w-3.5 h-3.5" /> Resume
+            </button>
+            <button
+              onClick={() => handleControl('abort')}
+              className="px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 border border-red-200 flex items-center gap-1.5"
+            >
+              <Square className="w-3.5 h-3.5" /> Abort
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Phase Stepper */}
+      <div className="grid grid-cols-5 gap-2">
+        {PHASES.map((p, idx) => {
+          const active =
+            job.status === p ||
+            (p === 'planning' && job.status === 'awaiting_plan_approval') ||
+            (p === 'upgrading' && ['awaiting_approval', 'troubleshooting'].includes(job.status));
+          const done = PHASES.indexOf(job.status) > idx || job.status === 'completed';
+          const skippedBackup = p === 'backing_up' && !job.require_backup;
+          return (
+            <div
+              key={p}
+              className={`px-3 py-2 rounded-lg text-xs font-medium text-center border ${
+                active
+                  ? 'bg-blue-50 border-blue-400 text-blue-800'
+                  : skippedBackup
+                  ? 'bg-slate-100 border-slate-200 text-slate-400 line-through'
+                  : done
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-white border-slate-200 text-slate-500'
+              }`}
+            >
+              {idx + 1}. {p.replace('_', ' ')}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Resume Banner for Failed / Cancelled / Interrupted Jobs */}
+      {(job.status === 'failed' || job.status === 'cancelled') && (
+        <form
+          onSubmit={handleResumeStoppedJob}
+          className="p-4 rounded-xl bg-blue-50 border border-blue-200 flex flex-wrap items-center gap-3"
+        >
+          <div className="text-xs text-blue-950 font-medium">
+            Job stopped ({job.status}). Resume from the saved transcript to finish cleanly:
+          </div>
+          <input
+            value={resumeNote}
+            onChange={(e) => setResumeNote(e.target.value)}
+            placeholder="Optional guidance when resuming (e.g. finish upgrading remaining packages & clean up)..."
+            className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg bg-white border border-blue-300 text-xs text-slate-900"
+          />
+          <button
+            type="submit"
+            disabled={resuming}
+            className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5"
+          >
+            <Play className="w-3.5 h-3.5" />
+            {resuming ? 'Resuming...' : 'Resume Job'}
+          </button>
+        </form>
+      )}
+
+      {/* Before / After Diff Summary Card */}
+      {job.diff_summary_json &&
+        ((job.diff_summary_json.upgraded_packages || []).length > 0 ||
+          (job.diff_summary_json.resolved_cves || []).length > 0 ||
+          (job.diff_summary_json.file_diffs || []).length > 0) && (
+          <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs space-y-3 text-xs">
+            <div className="font-semibold text-slate-900">
+              Post-Upgrade Summary Diff — {(job.diff_summary_json.upgraded_packages || []).length} package(s) upgraded ·{' '}
+              {(job.diff_summary_json.resolved_cves || []).length} CVE(s) resolved ·{' '}
+              {(job.diff_summary_json.file_diffs || []).length} config file(s) modified
+            </div>
+            {(job.diff_summary_json.upgraded_packages || []).length > 0 && (
+              <div className="max-h-36 overflow-y-auto bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-[11px] space-y-0.5">
+                {(job.diff_summary_json.upgraded_packages || []).slice(0, 40).map((u, idx) => (
+                  <div key={idx}>
+                    <span className="text-slate-800">{u.name}</span>:{' '}
+                    <span className="text-rose-700">{u.from}</span> →{' '}
+                    <span className="text-emerald-700 font-semibold">{u.to}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {(job.diff_summary_json.file_diffs || []).map((fd, idx) => (
+              <details key={idx} className="bg-slate-50 border border-slate-200 rounded-lg p-2">
+                <summary className="cursor-pointer font-mono text-slate-800 font-medium">{fd.path}</summary>
+                <pre className="mt-2 font-mono text-[11px] text-slate-700 whitespace-pre-wrap overflow-x-auto">{fd.diff}</pre>
+              </details>
+            ))}
+          </div>
+        )}
+
+      {/* Pending Approval Banner */}
+      {pending && !isTerminal && (
+        <div className="p-5 rounded-xl bg-amber-50 border-2 border-amber-400 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-amber-950 font-semibold text-sm">
+              <AlertTriangle className="w-5 h-5 text-amber-600" />
+              {pending.title || 'Operator Approval Required'}
+            </div>
+            {pending.risk && <RiskBadge risk={pending.risk} />}
+          </div>
+          {pending.description && <p className="text-xs text-amber-900">{pending.description}</p>}
+          {pending.reason && <p className="text-xs text-slate-700">AI Rationale: {pending.reason}</p>}
+
+          {pending.kind === 'command_approval' && (
+            <div>
+              <label className="block text-[11px] font-medium text-amber-900 mb-1">Command (editable before approving):</label>
+              <input
+                value={editedCommand}
+                onChange={(e) => setEditedCommand(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-white border border-amber-400 font-mono text-xs text-slate-900"
+              />
+            </div>
+          )}
+
+          {pending.kind === 'file_write_approval' && (
+            <pre className="p-3 rounded-lg bg-white border border-slate-200 text-[11px] font-mono text-slate-800 max-h-48 overflow-auto">
+              # {pending.path}
+              {'\n'}
+              {pending.content_preview}
+            </pre>
+          )}
+
+          {pending.kind === 'agent_question' ? (
+            <div className="space-y-2.5 pt-1">
+              {Array.isArray(pending.options) && pending.options.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {pending.options.map((opt: string, idx: number) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={async () => {
+                        if (!jobId) return;
+                        await api.approveJob(jobId, true, undefined, opt);
+                        await refreshJob();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-xs font-medium text-slate-800 border border-slate-300 hover:border-blue-400 transition-colors"
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  value={rejectFeedback}
+                  onChange={(e) => setRejectFeedback(e.target.value)}
+                  onKeyDown={async (e) => {
+                    if (e.key === 'Enter' && rejectFeedback.trim() && jobId) {
+                      await api.approveJob(jobId, true, undefined, rejectFeedback.trim());
+                      setRejectFeedback('');
+                      await refreshJob();
+                    }
+                  }}
+                  placeholder="Type your answer or instructions for the AI..."
+                  className="flex-1 min-w-[220px] px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+                />
+                <button
+                  onClick={async () => {
+                    if (!jobId) return;
+                    await api.approveJob(jobId, true, undefined, rejectFeedback.trim() || 'Proceed');
+                    setRejectFeedback('');
+                    await refreshJob();
+                  }}
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Send Reply
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                onClick={() => handleApprove(true)}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white flex items-center gap-1.5"
+              >
+                <Check className="w-4 h-4" />
+                {pending.kind === 'plan_approval' ? 'Approve Plan & Run' : 'Approve & Execute'}
+              </button>
+              <input
+                value={rejectFeedback}
+                onChange={(e) => setRejectFeedback(e.target.value)}
+                placeholder="Optional feedback or alternative instruction if rejecting..."
+                className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+              />
+              <button
+                onClick={() => handleApprove(false)}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-xs font-semibold text-white flex items-center gap-1.5"
+              >
+                <X className="w-4 h-4" />
+                {pending.kind === 'plan_approval' ? 'Cancel Plan' : 'Reject'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Split Workbench */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        {/* Live Timeline & Terminal (2 cols) */}
+        <div className="lg:col-span-2 rounded-xl bg-white border border-slate-200 shadow-xs flex flex-col h-[640px]">
+          <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-2 text-xs font-semibold text-slate-800">
+            <Terminal className="w-4 h-4 text-slate-600" />
+            Live Execution Timeline & Terminal Output
+          </div>
+          <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs bg-slate-50/50">
+            {events.map((ev) => {
+              const p = ev.payload_json || {};
+              if (ev.event_type === 'plan') {
+                return (
+                  <div key={ev.id} className="p-4 rounded-xl bg-blue-50/70 border border-blue-200">
+                    <div className="font-semibold text-blue-900 mb-2">AI Upgrade Plan</div>
+                    <pre className="whitespace-pre-wrap font-sans text-slate-800 leading-relaxed">{p.plan_markdown}</pre>
+                  </div>
+                );
+              }
+              if (ev.event_type === 'backup') {
+                return (
+                  <div key={ev.id} className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 space-y-1.5">
+                    <div className="font-semibold text-teal-900 flex items-center gap-1.5">
+                      <DatabaseBackup className="w-4 h-4" /> Pre-Upgrade Snapshot / Backup Event
+                    </div>
+                    {p.skipped && (
+                      <div className="text-xs text-slate-600">{p.message || 'Pre-upgrade backup skipped.'}</div>
+                    )}
+                    {(p.backups || []).map((b: any, i: number) => (
+                      <div key={i} className="font-mono text-[11px] text-slate-800">
+                        [{b.status}] {b.provider} → {b.snapshot_ref || b.ref} {b.error ? `(ERR: ${b.error})` : ''}
+                      </div>
+                    ))}
+                    {p.restore && (
+                      <div className="font-mono text-[11px] text-amber-900">
+                        Rollback {p.ok ? 'succeeded' : 'failed'}: {p.message}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+              if (ev.event_type === 'tool_call') {
+                const live = liveStreams[p.call_id];
+                return (
+                  <div key={ev.id} className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-slate-900">
+                        $ {p.command || `${p.tool}(${p.path || ''})`}
+                      </span>
+                      {p.risk && <RiskBadge risk={p.risk} />}
+                    </div>
+                    {p.reason && <div className="text-slate-600">{p.reason}</div>}
+                    {live && (
+                      <pre className="p-2.5 rounded bg-slate-100 border border-slate-200 text-slate-900 font-mono text-[11px] whitespace-pre-wrap max-h-48 overflow-auto">
+                        {live}
+                      </pre>
+                    )}
+                  </div>
+                );
+              }
+              if (ev.event_type === 'tool_output') {
+                const text = [p.stdout, p.stderr, p.output, p.error, p.summary].filter(Boolean).join('\n');
+                const isErr = (p.exit_code && p.exit_code !== 0) || p.blocked || p.rejected || p.ok === false;
+                return (
+                  <div
+                    key={ev.id}
+                    className={`p-3 rounded-lg font-mono text-[11px] border ${
+                      isErr
+                        ? 'bg-red-50 border-red-200 text-red-800'
+                        : 'bg-slate-100/80 border-slate-200 text-slate-800'
+                    }`}
+                  >
+                    <div className="text-[10px] text-slate-500 mb-1">
+                      {p.exit_code !== undefined ? `exit=${p.exit_code} (${p.duration_ms}ms)` : 'tool output'}
+                    </div>
+                    <pre className="whitespace-pre-wrap max-h-56 overflow-auto">{text || '(no output)'}</pre>
+                  </div>
+                );
+              }
+              if (ev.event_type === 'assistant_message') {
+                return (
+                  <div key={ev.id} className="p-3.5 rounded-xl bg-white border border-slate-200 flex gap-2.5">
+                    <Bot className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                    <div className="whitespace-pre-wrap text-slate-800 leading-relaxed">{p.content}</div>
+                  </div>
+                );
+              }
+              if (ev.event_type === 'user_message') {
+                return (
+                  <div key={ev.id} className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 flex gap-2.5">
+                    <User className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                    <div className="whitespace-pre-wrap text-blue-950">{p.content}</div>
+                  </div>
+                );
+              }
+              if (ev.event_type === 'error') {
+                return (
+                  <div key={ev.id} className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700">
+                    {p.message}
+                  </div>
+                );
+              }
+              return (
+                <div key={ev.id} className="text-[11px] text-slate-500 flex items-center gap-2">
+                  <span className="uppercase font-mono">{ev.event_type}</span>
+                  <span>{p.message || p.status || JSON.stringify(p)}</span>
+                </div>
+              );
+            })}
+            <div ref={bottomRef} />
+          </div>
+        </div>
+
+        {/* Right Sidebar: Interactive Chat + Pre-Upgrade Backups */}
+        <div className="space-y-5 flex flex-col">
+          {/* Interactive Steering Chat */}
+          <div className="rounded-xl bg-white border border-slate-200 shadow-xs p-4 flex flex-col gap-3">
+            <div className="text-xs font-semibold text-slate-900 flex items-center gap-2">
+              <Bot className="w-4 h-4 text-blue-600" />
+              Interactive AI Guidance
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Send hints, config preferences, or troubleshooting directions to steer the AI agent in real time.
+            </p>
+            <form onSubmit={handleChat} className="flex gap-2">
+              <input
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                disabled={isTerminal}
+                placeholder={isTerminal ? 'Job finished' : 'e.g. Check /etc/nginx/conf.d and keep old config...'}
+                className="flex-1 px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
+              />
+              <button
+                type="submit"
+                disabled={isTerminal || !chatInput.trim()}
+                className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white"
+              >
+                <Send className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          </div>
+
+          {/* Pre-Upgrade Backups Card with 1-Click Rollback */}
+          <div className="rounded-xl bg-white border border-slate-200 shadow-xs p-4 space-y-3 flex-1">
+            <div className="text-xs font-semibold text-teal-800 flex items-center gap-2">
+              <DatabaseBackup className="w-4 h-4" />
+              Pre-Upgrade Snapshots ({backups.length})
+            </div>
+            {backups.length === 0 ? (
+              <div className="text-xs text-slate-500">
+                {job.require_backup
+                  ? 'No backups recorded for this job yet.'
+                  : 'Pre-upgrade backup disabled for this job.'}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {backups.map((b) => (
+                  <div key={b.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs font-semibold text-teal-800">{b.provider}</span>
+                      <StatusBadge status={b.status} />
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-700 break-all">{b.snapshot_ref}</div>
+                    {b.status === 'created' && (
+                      <button
+                        onClick={() => handleControl('rollback', b.id)}
+                        className="mt-1 w-full py-1.5 px-2.5 rounded-md bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-900 border border-amber-300 flex items-center justify-center gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Rollback to this Snapshot
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,41 @@
+services:
+  trivy:
+    image: aquasec/trivy:latest
+    command: ["server", "--listen", "0.0.0.0:4954"]
+    restart: unless-stopped
+    volumes:
+      - trivy_cache:/root/.cache/
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      - trivy
+    environment:
+      DATA_DIR: /data
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-sqlite+aiosqlite:////data/update_assistant.db}
+      VAULT_MASTER_KEY: ${VAULT_MASTER_KEY:-change-me-to-a-long-random-master-key-in-production}
+      JWT_SECRET: ${JWT_SECRET:-change-me-to-a-long-random-jwt-secret-in-production}
+      AI_BASE_URL: ${AI_BASE_URL:-https://api.openai.com/v1}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gpt-4o}
+      TRIVY_SERVER_URL: ${TRIVY_SERVER_URL:-http://trivy:4954}
+      CORS_ORIGINS: '["http://localhost:8080","http://localhost:5173"]'
+    volumes:
+      - ua_data:/data
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${WEB_PORT:-8080}:80"
+
+volumes:
+  ua_data:
+  trivy_cache:

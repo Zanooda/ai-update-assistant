@@ -1,0 +1,396 @@
+"""Tests for CISA KEV/EPSS, registry & lockfile discovery, SSH/Ansible import, Telegram bot, and Job Resume."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+import pytest
+import respx
+from sqlalchemy import select
+
+from app.agent.engine import AIUpgradeManager
+from app.connectors.importers import parse_ansible_inventory, parse_ssh_config
+from app.connectors.registry_updates import (
+    find_newer_semver_tag,
+    parse_go_mod,
+    parse_package_lock_json,
+    parse_requirements_txt,
+)
+from app.core.telegram_bot import TelegramBotService
+from app.models.models import Target, UpgradeEvent, UpgradeJob, VulnerabilityFinding
+from app.scanners.enrichment import CISA_KEV_URL, EPSS_API_URL, fetch_epss_scores, load_kev_cve_set
+from tests.test_agent import _FakeConnector, _ScriptedOpenAIClient, _make_completion
+
+
+@pytest.mark.asyncio
+async def test_kev_and_epss_enrichment_with_cache(db_session):
+    with respx.mock() as mock:
+        kev_route = mock.get(CISA_KEV_URL).mock(
+            return_value=httpx.Response(
+                200,
+                json={"vulnerabilities": [{"cveID": "CVE-2024-3094"}, {"cveID": "CVE-2025-12345"}]},
+            )
+        )
+        epss_route = mock.get(url__startswith=EPSS_API_URL).mock(
+            return_value=httpx.Response(
+                200,
+                json={"data": [{"cve": "CVE-2024-3094", "epss": "0.94123"}]},
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            kevs1 = await load_kev_cve_set(db_session, http_client=client)
+            kevs2 = await load_kev_cve_set(db_session, http_client=client)
+            assert "CVE-2024-3094" in kevs1
+            assert kevs1 == kevs2
+            assert kev_route.call_count == 1  # Cached
+
+            epss1 = await fetch_epss_scores({"CVE-2024-3094"}, db_session, http_client=client)
+            epss2 = await fetch_epss_scores({"CVE-2024-3094"}, db_session, http_client=client)
+            assert epss1["CVE-2024-3094"] == pytest.approx(0.94123)
+            assert epss2 == epss1
+            assert epss_route.call_count == 1  # Cached
+
+
+def test_registry_semver_and_lockfile_parsers():
+    assert find_newer_semver_tag("1.25.3-alpine", ["1.25.2-alpine", "1.27.4-alpine", "1.28.0-rc1-alpine", "1.27.5-bookworm"]) == "1.27.4-alpine"
+    assert find_newer_semver_tag("latest", ["1.0.0", "2.0.0"]) is None
+
+    reqs = parse_requirements_txt("fastapi==0.115.0\n# comment\nuvicorn==0.32.1\n", "/opt/app/requirements.txt")
+    assert len(reqs) == 2 and reqs[0].ecosystem == "PyPI"
+
+    npm = parse_package_lock_json(
+        json.dumps({"packages": {"": {"version": "1.0.0"}, "node_modules/lodash": {"version": "4.17.20"}}}),
+        "/srv/web/package-lock.json",
+    )
+    assert len(npm) == 1 and npm[0].name == "lodash" and npm[0].ecosystem == "npm"
+
+    gomod = parse_go_mod("module x\nrequire (\n\tgithub.com/gin-gonic/gin v1.9.1\n)\n", "/opt/svc/go.mod")
+    assert len(gomod) == 1 and gomod[0].version == "1.9.1" and gomod[0].ecosystem == "Go"
+
+
+def test_ssh_config_and_ansible_importers():
+    ssh_cfg = """
+    Host *
+      ServerAliveInterval 60
+
+    Host eu-bastion
+      HostName bastion.example.com
+      User jump
+      Port 2222
+
+    Host internal-db
+      HostName 10.0.5.10
+      User ubuntu
+      ProxyJump eu-bastion
+    """
+    hosts = parse_ssh_config(ssh_cfg)
+    assert [h.name for h in hosts] == ["eu-bastion", "internal-db"]
+    assert hosts[1].proxy_jump == "eu-bastion"
+    assert hosts[0].port == 2222
+
+    ansible_yaml = """
+    all:
+      children:
+        webservers:
+          vars:
+            ansible_user: ops
+          hosts:
+            web-01:
+              ansible_host: 10.1.0.11
+              ansible_ssh_common_args: "-J eu-bastion"
+    """
+    ahosts = parse_ansible_inventory(ansible_yaml)
+    assert len(ahosts) == 1
+    assert ahosts[0].name == "web-01"
+    assert ahosts[0].host == "10.1.0.11"
+    assert ahosts[0].username == "ops"
+    assert ahosts[0].proxy_jump == "eu-bastion"
+    assert "webservers" in ahosts[0].tags
+
+    ansible_ini = "[db]\ndb-01 ansible_host=10.2.0.5 ansible_port=2200 ansible_user=postgres\n"
+    ihosts = parse_ansible_inventory(ansible_ini)
+    assert len(ihosts) == 1 and ihosts[0].port == 2200 and ihosts[0].tags == ["db"]
+
+
+@pytest.mark.asyncio
+async def test_telegram_bot_commands_and_status(db_session_factory, test_settings, test_vault):
+    async with db_session_factory() as db:
+        t = Target(name="web-prod-01", target_type="linux_ssh", status="online", os_info_json={"reboot_required": True})
+        db.add(t)
+        await db.flush()
+        db.add(
+            VulnerabilityFinding(
+                target_id=t.id,
+                cve_id="CVE-2025-99999",
+                package_name="openssl",
+                installed_version="3.0.1",
+                fixed_version="3.0.2",
+                severity="CRITICAL",
+                is_kev=True,
+                status="open",
+            )
+        )
+        await db.commit()
+
+    bot = TelegramBotService()
+    with patch("app.core.telegram_bot.get_session_factory", return_value=db_session_factory):
+        st_html, st_kb = await bot._dispatch_command("/status", test_settings, test_vault)
+        assert "1/1 online" in st_html
+        assert "CISA KEV:</b> 1" in st_html
+        assert "web-prod-01" in st_html
+        assert st_kb and "inline_keyboard" in st_kb
+
+        cves_html, _ = await bot._dispatch_command("/cves", test_settings, test_vault)
+        assert "CVE-2025-99999" in cves_html
+        assert "KEV" in cves_html
+
+
+@pytest.mark.asyncio
+async def test_resume_failed_job_continues_to_completion(db_session_factory, test_vault, test_settings):
+    async with db_session_factory() as db:
+        t = Target(name="resume-host", target_type="linux_ssh", autonomy_mode="plan_approval")
+        db.add(t)
+        await db.flush()
+        j = UpgradeJob(
+            target_id=t.id,
+            autonomy_mode="plan_approval",
+            status="failed",
+            plan_markdown="## Plan\nUpgrade openssl",
+            error_message="Interrupted mid-upgrade",
+            require_backup=False,
+        )
+        db.add(j)
+        await db.flush()
+        db.add(UpgradeEvent(job_id=j.id, seq=1, event_type="tool_call", payload_json={"command": "apt-get update"}))
+        await db.commit()
+        job_id = j.id
+
+    scripted_llm = _ScriptedOpenAIClient(
+        [
+            _make_completion(
+                "Resuming and completing upgrade.",
+                [{"id": "r1", "name": "run_command", "arguments": {"command": "apt-get install -y openssl", "reason": "Finish upgrade"}}],
+            ),
+            _make_completion(
+                "Done.",
+                [{"id": "r2", "name": "finish_upgrade", "arguments": {"status": "completed", "summary": "Resumed and finished cleanly"}}],
+            ),
+        ]
+    )
+
+    mgr = AIUpgradeManager()
+    with patch("app.agent.engine.ConnectorRegistry.create", side_effect=lambda t, d, v: _FakeConnector(t, d, v)):
+        handle = mgr.resume_job(
+            job_id,
+            vault=test_vault,
+            instructions="Finish remaining packages",
+            settings=test_settings,
+            session_factory=db_session_factory,
+            openai_client=scripted_llm,  # type: ignore[arg-type]
+        )
+        assert handle.task is not None
+        await asyncio.wait_for(handle.task, timeout=15)
+
+    async with db_session_factory() as db:
+        j = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == job_id))).scalar_one()
+        assert j.status == "completed"
+        assert "Resumed" in j.summary
+
+
+@pytest.mark.asyncio
+async def test_upsert_vuln_cache_handles_concurrent_duplicates(db_session_factory):
+    from datetime import datetime, timezone
+    from app.models.models import VulnCache
+    from app.scanners.base import upsert_vuln_cache
+
+    now = datetime.now(timezone.utc)
+    # First batch of 150 keys (exceeds chunk_size=100)
+    batch1 = {f"osv:USN-{i}-1": {"id": f"USN-{i}-1", "v": 1} for i in range(150)}
+    async with db_session_factory() as db:
+        await upsert_vuln_cache(db, batch1, now)
+        await db.commit()
+
+    # Second concurrent overlapping batch updating existing keys + adding new ones
+    later = datetime.now(timezone.utc)
+    batch2 = {f"osv:USN-{i}-1": {"id": f"USN-{i}-1", "v": 2} for i in range(100, 180)}
+    async with db_session_factory() as db:
+        await upsert_vuln_cache(db, batch2, later)
+        await db.commit()
+
+    async with db_session_factory() as db:
+        rows = (await db.execute(select(VulnCache))).scalars().all()
+        by_key = {r.cache_key: r for r in rows}
+        assert len(by_key) == 180
+        assert by_key["osv:USN-10-1"].payload_json["v"] == 1
+        assert by_key["osv:USN-120-1"].payload_json["v"] == 2
+        assert by_key["osv:USN-179-1"].payload_json["v"] == 2
+
+
+def test_telegram_md_to_html_formatting():
+    from app.core.telegram_bot import md_to_tg_html
+
+    md = (
+        "## Upgrade Plan\n"
+        "- Upgrade **openssl** (`3.0.1` -> `3.0.2`) & check `<status>`\n"
+        "```bash\n"
+        "apt-get upgrade -y && echo '<ok>'\n"
+        "```"
+    )
+    rendered = md_to_tg_html(md)
+    assert "<b>Upgrade Plan</b>" in rendered
+    assert "<b>openssl</b>" in rendered
+    assert "<code>3.0.1</code>" in rendered
+    assert "&amp; check <code>&lt;status&gt;</code>" in rendered
+    assert "<pre>apt-get upgrade -y &amp;&amp; echo '&lt;ok&gt;'</pre>" in rendered
+
+
+@pytest.mark.asyncio
+async def test_auto_remediate_policy_trigger_and_guards(db_session_factory, test_vault, test_settings):
+    from app.scanners.auto_remediate import maybe_trigger_auto_remediation
+
+    async with db_session_factory() as db:
+        t = Target(
+            name="auto-host",
+            target_type="linux_ssh",
+            autonomy_mode="plan_approval",
+            auto_remediate_policy_json={
+                "enabled": True,
+                "autonomy_mode": "autonomous",
+                "min_severity": "HIGH",
+                "kev_only": False,
+                "require_backup": False,
+                "user_instructions": "Do not reboot automatically.",
+            },
+        )
+        db.add(t)
+        await db.flush()
+        # Unfixed CRITICAL -> must be ignored (not fixable)
+        db.add(
+            VulnerabilityFinding(
+                target_id=t.id,
+                cve_id="CVE-2026-0001",
+                package_name="kernel",
+                installed_version="6.1",
+                fixed_version=None,
+                severity="CRITICAL",
+                status="open",
+            )
+        )
+        # Fixable LOW -> below min_severity=HIGH -> must be ignored
+        db.add(
+            VulnerabilityFinding(
+                target_id=t.id,
+                cve_id="CVE-2026-0002",
+                package_name="zip",
+                installed_version="3.0-1",
+                fixed_version="3.0-2",
+                severity="LOW",
+                status="open",
+            )
+        )
+        # Fixable HIGH -> should trigger!
+        db.add(
+            VulnerabilityFinding(
+                target_id=t.id,
+                cve_id="CVE-2026-0003",
+                package_name="openssl",
+                installed_version="3.0.1",
+                fixed_version="3.0.2",
+                severity="HIGH",
+                status="open",
+            )
+        )
+        await db.commit()
+
+        job = await maybe_trigger_auto_remediation(db, t, vault=test_vault, settings=test_settings, start_runner=False)
+        assert job is not None
+        assert job.autonomy_mode == "autonomous"
+        assert job.selected_cves_json == ["CVE-2026-0003"]
+        assert job.require_backup is False
+        assert "Do not reboot automatically." in job.user_instructions
+
+        # While that job is still queued/active, a second trigger must be skipped
+        dup = await maybe_trigger_auto_remediation(db, t, vault=test_vault, settings=test_settings, start_runner=False)
+        assert dup is None
+
+        # Even if that job fails, cooldown guard prevents re-launching on the exact same CVE set
+        job.status = "failed"
+        await db.commit()
+        cooled = await maybe_trigger_auto_remediation(db, t, vault=test_vault, settings=test_settings, start_runner=False)
+        assert cooled is None
+
+
+@pytest.mark.asyncio
+async def test_telegram_cve_alert_actionable_buttons_and_mute(db_session_factory, test_vault, test_settings):
+    from app.models.models import AppSetting
+
+    async with db_session_factory() as db:
+        t = Target(name="web-01", target_type="linux_ssh", status="online", autonomy_mode="plan_approval")
+        db.add(t)
+        await db.flush()
+        db.add(
+            VulnerabilityFinding(
+                target_id=t.id,
+                cve_id="CVE-2026-55555",
+                package_name="nginx",
+                installed_version="1.24.0",
+                fixed_version="1.24.1",
+                severity="CRITICAL",
+                is_kev=True,
+                status="open",
+            )
+        )
+        await db.commit()
+        tid = t.id
+
+    bot = TelegramBotService()
+    captured: list[dict] = []
+
+    async def _fake_broadcast(text, *, reply_markup=None, **kwargs):
+        captured.append({"text": text, "reply_markup": reply_markup})
+
+    with patch.object(bot, "broadcast", side_effect=_fake_broadcast):
+        await bot.notify_sweep_findings(
+            {"scanned": 1},
+            [
+                {
+                    "target_id": tid,
+                    "target_name": "web-01",
+                    "cve_id": "CVE-2026-55555",
+                    "severity": "CRITICAL",
+                    "is_kev": True,
+                    "package_name": "nginx",
+                    "installed_version": "1.24.0",
+                    "fixed_version": "1.24.1",
+                }
+            ],
+        )
+
+    assert len(captured) == 1
+    kb_buttons = [btn for row in captured[0]["reply_markup"]["inline_keyboard"] for btn in row]
+    cb_datas = [b["callback_data"] for b in kb_buttons]
+    fix_cb = next(c for c in cb_datas if c.startswith("fixt:"))
+    assert "mute_cves" in cb_datas
+    assert "ack_cves" in cb_datas
+
+    with (
+        patch("app.core.telegram_bot.get_session_factory", return_value=db_session_factory),
+        patch("app.core.telegram_bot.ai_upgrade_manager.start_job") as mock_start,
+    ):
+        toast, html_msg, _ = await bot._handle_callback(fix_cb, test_settings, test_vault)
+        assert "web-01" in toast
+        assert "AI Remediation Started" in (html_msg or "")
+        mock_start.assert_called_once()
+
+        toast2, html_msg2, _ = await bot._handle_callback("mute_cves", test_settings, test_vault)
+        assert "muted" in toast2.lower()
+        assert "Muted" in (html_msg2 or "")
+
+    async with db_session_factory() as db:
+        row = (await db.execute(select(AppSetting).where(AppSetting.key == "telegram_config"))).scalar_one()
+        assert row.value_json["notify_new_cves"] is False

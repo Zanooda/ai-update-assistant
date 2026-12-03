@@ -1,0 +1,1 @@
+"""Update Assistant backend application."""

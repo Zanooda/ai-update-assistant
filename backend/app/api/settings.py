@@ -1,0 +1,285 @@
+"""Global Settings (OpenAI-compatible AI endpoint, Trivy config) & Fleet Dashboard summary."""
+
+from __future__ import annotations
+
+import asyncio
+
+from fastapi import APIRouter, Depends
+from openai import AsyncOpenAI
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agent.engine import resolve_ai_config
+from app.api.deps import get_vault
+from app.core.auth import get_current_user
+from app.core.config import Settings, get_settings
+from app.core.database import get_db
+from app.core.scheduler import load_schedule_config, periodic_scheduler
+from app.core.telegram_bot import load_telegram_config, telegram_bot
+from app.core.vault import CredentialVault, mask_secret
+from app.models.models import (
+    AppSetting,
+    BackupRecord,
+    ScanRun,
+    SoftwareItem,
+    Target,
+    UpgradeJob,
+    User,
+    VulnerabilityFinding,
+)
+from app.scanners.trivy import detect_trivy
+from app.schemas.schemas import (
+    AppSettingsResponse,
+    AppSettingsUpdate,
+    DashboardSummaryResponse,
+    ScanRunResponse,
+    UpgradeJobResponse,
+)
+
+router = APIRouter(prefix="/api", tags=["settings-dashboard"])
+
+
+@router.get("/dashboard", response_model=DashboardSummaryResponse)
+async def get_dashboard(
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> DashboardSummaryResponse:
+    targets_total = (await db.execute(select(func.count()).select_from(Target))).scalar_one()
+    targets_online = (
+        await db.execute(select(func.count()).select_from(Target).where(Target.status == "online"))
+    ).scalar_one()
+    targets_offline = (
+        await db.execute(select(func.count()).select_from(Target).where(Target.status == "offline"))
+    ).scalar_one()
+    software_total = (await db.execute(select(func.count()).select_from(SoftwareItem))).scalar_one()
+    backups_total = (await db.execute(select(func.count()).select_from(BackupRecord))).scalar_one()
+
+    active_statuses = [
+        "queued",
+        "planning",
+        "awaiting_plan_approval",
+        "backing_up",
+        "upgrading",
+        "awaiting_approval",
+        "troubleshooting",
+        "verifying",
+        "rolling_back",
+    ]
+    active_jobs = (
+        await db.execute(
+            select(func.count()).select_from(UpgradeJob).where(UpgradeJob.status.in_(active_statuses))
+        )
+    ).scalar_one()
+
+    vrows = (
+        await db.execute(
+            select(VulnerabilityFinding.severity, func.count())
+            .where(VulnerabilityFinding.status == "open")
+            .group_by(VulnerabilityFinding.severity)
+        )
+    ).all()
+    vulns_open = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+    for sev, cnt in vrows:
+        vulns_open[sev] = int(cnt)
+
+    recent_job_rows = (
+        await db.execute(
+            select(UpgradeJob, Target.name)
+            .join(Target, Target.id == UpgradeJob.target_id)
+            .order_by(UpgradeJob.started_at.desc())
+            .limit(8)
+        )
+    ).all()
+    recent_jobs: list[UpgradeJobResponse] = []
+    for j, tname in recent_job_rows:
+        item = UpgradeJobResponse.model_validate(j)
+        item.target_name = tname
+        recent_jobs.append(item)
+
+    recent_scans = [
+        ScanRunResponse.model_validate(s)
+        for s in (
+            await db.execute(select(ScanRun).order_by(ScanRun.started_at.desc()).limit(8))
+        ).scalars().all()
+    ]
+
+    return DashboardSummaryResponse(
+        targets_total=int(targets_total),
+        targets_online=int(targets_online),
+        targets_offline=int(targets_offline),
+        software_total=int(software_total),
+        vulns_open=vulns_open,
+        active_jobs=int(active_jobs),
+        backups_total=int(backups_total),
+        recent_jobs=recent_jobs,
+        recent_scans=recent_scans,
+    )
+
+
+@router.get("/settings", response_model=AppSettingsResponse)
+async def get_app_settings(
+    db: AsyncSession = Depends(get_db),
+    vault: CredentialVault = Depends(get_vault),
+    settings: Settings = Depends(get_settings),
+    _: User = Depends(get_current_user),
+) -> AppSettingsResponse:
+    ai_cfg = await resolve_ai_config(db, vault, settings)
+    ai_display = {
+        "base_url": ai_cfg["base_url"],
+        "model": ai_cfg["model"],
+        "temperature": ai_cfg["temperature"],
+        "max_iterations": ai_cfg["max_iterations"],
+        "api_key_masked": mask_secret(None if ai_cfg["api_key"] == "not-required-local" else ai_cfg["api_key"]),
+    }
+
+    scanner_row = (await db.execute(select(AppSetting).where(AppSetting.key == "scanner_config"))).scalar_one_or_none()
+    scanner_cfg = (
+        scanner_row.value_json
+        if scanner_row
+        else {"osv_enabled": True, "trivy_enabled": True, "trivy_server_url": settings.trivy_server_url}
+    )
+
+    auto_row = (await db.execute(select(AppSetting).where(AppSetting.key == "default_autonomy_mode"))).scalar_one_or_none()
+    default_auto = (auto_row.value_json or {}).get("mode", "plan_approval") if auto_row else "plan_approval"
+
+    schedule_cfg = await load_schedule_config(db)
+    tg_cfg = await load_telegram_config(db, vault, include_secret=False)
+    tg_cfg["status"] = telegram_bot.status_dict()
+    trivy_ok, trivy_ver = await detect_trivy(settings.trivy_bin)
+
+    return AppSettingsResponse(
+        ai=ai_display,
+        scanner=scanner_cfg,
+        schedule=schedule_cfg,
+        schedule_status=periodic_scheduler.status_dict(),
+        telegram=tg_cfg,
+        default_autonomy_mode=default_auto,
+        trivy_detected=trivy_ok,
+        trivy_version=trivy_ver,
+    )
+
+
+@router.put("/settings", response_model=AppSettingsResponse)
+async def update_app_settings(
+    body: AppSettingsUpdate,
+    db: AsyncSession = Depends(get_db),
+    vault: CredentialVault = Depends(get_vault),
+    settings: Settings = Depends(get_settings),
+    _: User = Depends(get_current_user),
+) -> AppSettingsResponse:
+    if body.ai is not None:
+        existing = (await db.execute(select(AppSetting).where(AppSetting.key == "ai_config"))).scalar_one_or_none()
+        prev = dict(existing.value_json) if existing else {}
+        new_val = {
+            "base_url": body.ai.base_url.strip(),
+            "model": body.ai.model.strip(),
+            "temperature": body.ai.temperature,
+            "max_iterations": body.ai.max_iterations,
+            "credential_id": body.ai.credential_id,
+            "encrypted_api_key": prev.get("encrypted_api_key"),
+        }
+        if body.ai.api_key:
+            new_val["encrypted_api_key"] = vault.encrypt_dict(
+                {"api_key": body.ai.api_key.strip()}, associated_data="app_setting:ai_config"
+            )
+        if existing:
+            existing.value_json = new_val
+        else:
+            db.add(AppSetting(key="ai_config", value_json=new_val))
+
+    if body.scanner is not None:
+        existing = (await db.execute(select(AppSetting).where(AppSetting.key == "scanner_config"))).scalar_one_or_none()
+        val = body.scanner.model_dump()
+        if existing:
+            existing.value_json = val
+        else:
+            db.add(AppSetting(key="scanner_config", value_json=val))
+
+    if body.schedule is not None:
+        existing = (await db.execute(select(AppSetting).where(AppSetting.key == "schedule_config"))).scalar_one_or_none()
+        val = body.schedule.model_dump()
+        if existing:
+            existing.value_json = val
+        else:
+            db.add(AppSetting(key="schedule_config", value_json=val))
+
+    if body.telegram is not None:
+        existing = (await db.execute(select(AppSetting).where(AppSetting.key == "telegram_config"))).scalar_one_or_none()
+        prev = dict(existing.value_json) if existing else {}
+        new_tg = {
+            "enabled": body.telegram.enabled,
+            "allowed_chat_ids": [str(c).strip() for c in body.telegram.allowed_chat_ids if str(c).strip()],
+            "notify_new_cves": body.telegram.notify_new_cves,
+            "notify_job_events": body.telegram.notify_job_events,
+            "encrypted_bot_token": prev.get("encrypted_bot_token"),
+        }
+        if body.telegram.bot_token:
+            new_tg["encrypted_bot_token"] = vault.encrypt_dict(
+                {"bot_token": body.telegram.bot_token.strip()},
+                associated_data="app_setting:telegram_config",
+            )
+        if existing:
+            existing.value_json = new_tg
+        else:
+            db.add(AppSetting(key="telegram_config", value_json=new_tg))
+
+    if body.default_autonomy_mode is not None:
+        existing = (
+            await db.execute(select(AppSetting).where(AppSetting.key == "default_autonomy_mode"))
+        ).scalar_one_or_none()
+        if existing:
+            existing.value_json = {"mode": body.default_autonomy_mode}
+        else:
+            db.add(AppSetting(key="default_autonomy_mode", value_json={"mode": body.default_autonomy_mode}))
+
+    await db.commit()
+    return await get_app_settings(db=db, vault=vault, settings=settings)
+
+
+@router.post("/settings/run-sweep")
+async def trigger_fleet_sweep(
+    settings: Settings = Depends(get_settings),
+    vault: CredentialVault = Depends(get_vault),
+    _: User = Depends(get_current_user),
+) -> dict:
+    if periodic_scheduler.is_running:
+        return {"ok": True, "started": False, "message": "A fleet inventory & CVE sweep is already running."}
+    asyncio.create_task(periodic_scheduler.run_sweep(settings=settings, vault=vault))
+    return {"ok": True, "started": True, "message": "Fleet inventory & CVE sweep started in background."}
+
+
+@router.post("/settings/test-telegram")
+async def test_telegram_bot(
+    db: AsyncSession = Depends(get_db),
+    vault: CredentialVault = Depends(get_vault),
+    _: User = Depends(get_current_user),
+) -> dict:
+    return await telegram_bot.test_connection(db, vault)
+
+
+@router.post("/settings/test-ai")
+async def test_ai_connection(
+    db: AsyncSession = Depends(get_db),
+    vault: CredentialVault = Depends(get_vault),
+    settings: Settings = Depends(get_settings),
+    _: User = Depends(get_current_user),
+) -> dict:
+    cfg = await resolve_ai_config(db, vault, settings)
+    client = AsyncOpenAI(base_url=cfg["base_url"], api_key=cfg["api_key"])
+    try:
+        resp = await client.chat.completions.create(
+            model=cfg["model"],
+            messages=[{"role": "user", "content": "Reply with OK"}],
+            max_tokens=10,
+        )
+        reply = resp.choices[0].message.content or "OK"
+        return {
+            "ok": True,
+            "message": f"Connected to {cfg['base_url']} (model: {cfg['model']})",
+            "reply": reply.strip(),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "message": f"AI connection failed: {exc}",
+        }

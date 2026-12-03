@@ -1,0 +1,84 @@
+"""Pre-upgrade backup and snapshot trigger, listing, and restore endpoints."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_vault
+from app.backups.base import BackupRegistry, execute_backups
+from app.core.auth import get_current_user
+from app.core.database import get_db
+from app.core.vault import CredentialVault
+from app.models.models import BackupRecord, Target, User
+from app.schemas.schemas import BackupRecordResponse, BackupTriggerRequest
+
+router = APIRouter(prefix="/api", tags=["backups"])
+
+
+@router.get("/backups/providers", response_model=list[str])
+async def list_backup_providers(_: User = Depends(get_current_user)) -> list[str]:
+    return BackupRegistry.all_names()
+
+
+@router.get("/targets/{target_id}/backups", response_model=list[BackupRecordResponse])
+async def list_target_backups(
+    target_id: str,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[BackupRecordResponse]:
+    rows = (
+        await db.execute(
+            select(BackupRecord)
+            .where(BackupRecord.target_id == target_id)
+            .order_by(BackupRecord.created_at.desc())
+        )
+    ).scalars().all()
+    return [BackupRecordResponse.model_validate(r) for r in rows]
+
+
+@router.post("/targets/{target_id}/backups", response_model=list[BackupRecordResponse], status_code=status.HTTP_201_CREATED)
+async def trigger_target_backup(
+    target_id: str,
+    body: BackupTriggerRequest,
+    db: AsyncSession = Depends(get_db),
+    vault: CredentialVault = Depends(get_vault),
+    _: User = Depends(get_current_user),
+) -> list[BackupRecordResponse]:
+    target = (await db.execute(select(Target).where(Target.id == target_id))).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target not found")
+    records = await execute_backups(
+        target,
+        db,
+        vault,
+        requested_providers=body.providers or None,
+        note=body.note or "Manual snapshot via UI",
+    )
+    return [BackupRecordResponse.model_validate(r) for r in records]
+
+
+@router.post("/backups/{backup_id}/restore")
+async def restore_backup(
+    backup_id: str,
+    db: AsyncSession = Depends(get_db),
+    vault: CredentialVault = Depends(get_vault),
+    _: User = Depends(get_current_user),
+) -> dict:
+    rec = (await db.execute(select(BackupRecord).where(BackupRecord.id == backup_id))).scalar_one_or_none()
+    if not rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Backup record not found")
+    target = (await db.execute(select(Target).where(Target.id == rec.target_id))).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target not found")
+
+    provider = BackupRegistry.get(rec.provider)
+    outcome = await provider.restore_backup(target, rec, db, vault)
+    if outcome.ok:
+        rec.status = "restored"
+        rec.restored_at = datetime.now(timezone.utc)
+        await db.commit()
+    return {"ok": outcome.ok, "message": outcome.message, "details": outcome.details}

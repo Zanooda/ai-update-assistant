@@ -1,0 +1,225 @@
+import type {
+  AppSettings,
+  AutonomyMode,
+  BackupRecord,
+  ConnectionTestResponse,
+  Credential,
+  DashboardSummary,
+  ScanRun,
+  SoftwareItem,
+  Target,
+  UpgradeEvent,
+  UpgradeJob,
+  User,
+  Vulnerability,
+} from '../types';
+
+const TOKEN_KEY = 'ua_jwt_token';
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(path, { ...init, headers });
+  if (res.status === 401) {
+    setToken(null);
+    window.dispatchEvent(new Event('ua:unauthorized'));
+  }
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data?.detail) {
+        msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+      }
+    } catch {
+      // ignore non-json
+    }
+    throw new Error(msg);
+  }
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  // Auth
+  authStatus: () => request<{ needs_setup: boolean; app_name: string }>('/api/auth/status'),
+  setupAdmin: (username: string, password: string) =>
+    request<{ access_token: string; user: User }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  login: (username: string, password: string) =>
+    request<{ access_token: string; user: User }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  me: () => request<User>('/api/auth/me'),
+
+  // Dashboard
+  dashboard: () => request<DashboardSummary>('/api/dashboard'),
+
+  // Credentials
+  listCredentials: (kind?: string) =>
+    request<Credential[]>(kind ? `/api/credentials?kind=${encodeURIComponent(kind)}` : '/api/credentials'),
+  createCredential: (payload: Record<string, any>) =>
+    request<Credential>('/api/credentials', { method: 'POST', body: JSON.stringify(payload) }),
+  updateCredential: (id: string, payload: Record<string, any>) =>
+    request<Credential>(`/api/credentials/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteCredential: (id: string) =>
+    request<void>(`/api/credentials/${id}`, { method: 'DELETE' }),
+  testCredential: (id: string) =>
+    request<ConnectionTestResponse>(`/api/credentials/${id}/test`, { method: 'POST' }),
+
+  // Targets
+  listTargets: () => request<Target[]>('/api/targets'),
+  getTarget: (id: string) => request<Target>(`/api/targets/${id}`),
+  createTarget: (payload: Record<string, any>) =>
+    request<Target>('/api/targets', { method: 'POST', body: JSON.stringify(payload) }),
+  updateTarget: (id: string, payload: Record<string, any>) =>
+    request<Target>(`/api/targets/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteTarget: (id: string) => request<void>(`/api/targets/${id}`, { method: 'DELETE' }),
+  testTarget: (id: string) =>
+    request<ConnectionTestResponse>(`/api/targets/${id}/test`, { method: 'POST' }),
+  collectInventory: (id: string) =>
+    request<Target>(`/api/targets/${id}/inventory`, { method: 'POST' }),
+  scanTarget: (id: string) => request<ScanRun>(`/api/targets/${id}/scan`, { method: 'POST' }),
+  listTargetSoftware: (id: string, search?: string, sourceType?: string, obsoleteOnly = false) => {
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (sourceType) params.set('source_type', sourceType);
+    if (obsoleteOnly) params.set('obsolete_only', 'true');
+    const qs = params.toString();
+    return request<SoftwareItem[]>(`/api/targets/${id}/software${qs ? `?${qs}` : ''}`);
+  },
+  listTargetVulns: (
+    id: string,
+    params: { status?: string; severity?: string; fixableOnly?: boolean; kevOnly?: boolean; search?: string } = {}
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set('status_filter', params.status || 'open');
+    if (params.severity) qs.set('severity', params.severity);
+    if (params.fixableOnly) qs.set('fixable_only', 'true');
+    if (params.kevOnly) qs.set('kev_only', 'true');
+    if (params.search) qs.set('search', params.search);
+    return request<Vulnerability[]>(`/api/targets/${id}/vulnerabilities?${qs.toString()}`);
+  },
+  importTargets: (payload: {
+    format: 'ssh_config' | 'ansible';
+    content: string;
+    default_credential_id?: string | null;
+    target_type?: string;
+    autonomy_mode?: AutonomyMode;
+  }) =>
+    request<{ created: string[]; skipped: string[]; created_count: number; skipped_count: number }>(
+      '/api/targets/import',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  // Fleet Vulnerabilities
+  listVulns: (params: { status?: string; severity?: string; search?: string; targetId?: string; fixableOnly?: boolean; kevOnly?: boolean } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status_filter', params.status);
+    if (params.severity) qs.set('severity', params.severity);
+    if (params.search) qs.set('search', params.search);
+    if (params.targetId) qs.set('target_id', params.targetId);
+    if (params.fixableOnly) qs.set('fixable_only', 'true');
+    if (params.kevOnly) qs.set('kev_only', 'true');
+    const s = qs.toString();
+    return request<Vulnerability[]>(`/api/vulnerabilities${s ? `?${s}` : ''}`);
+  },
+  updateVulnStatus: (id: string, status: 'open' | 'resolved' | 'ignored') =>
+    request<Vulnerability>(`/api/vulnerabilities/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  // Backups
+  listTargetBackups: (targetId: string) => request<BackupRecord[]>(`/api/targets/${targetId}/backups`),
+  triggerBackup: (targetId: string, providers: string[] = [], note = '') =>
+    request<BackupRecord[]>(`/api/targets/${targetId}/backups`, {
+      method: 'POST',
+      body: JSON.stringify({ providers, note }),
+    }),
+  restoreBackup: (backupId: string) =>
+    request<{ ok: boolean; message: string }>(`/api/backups/${backupId}/restore`, { method: 'POST' }),
+
+  // AI Upgrade Jobs
+  listJobs: (targetId?: string) =>
+    request<UpgradeJob[]>(targetId ? `/api/jobs?target_id=${targetId}` : '/api/jobs'),
+  getJob: (jobId: string) => request<UpgradeJob>(`/api/jobs/${jobId}`),
+  getJobEvents: (jobId: string) => request<UpgradeEvent[]>(`/api/jobs/${jobId}/events`),
+  getJobBackups: (jobId: string) => request<BackupRecord[]>(`/api/jobs/${jobId}/backups`),
+  createJob: (payload: {
+    target_id: string;
+    cve_ids?: string[];
+    autonomy_mode?: AutonomyMode;
+    require_backup?: boolean;
+    backup_providers?: string[];
+    user_instructions?: string;
+  }) => request<UpgradeJob>('/api/jobs', { method: 'POST', body: JSON.stringify(payload) }),
+  approveJob: (jobId: string, approved: boolean, editedCommand?: string, feedback = '') =>
+    request<{ ok: boolean }>(`/api/jobs/${jobId}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ approved, edited_command: editedCommand || null, feedback }),
+    }),
+  sendJobMessage: (jobId: string, message: string) =>
+    request<{ ok: boolean }>(`/api/jobs/${jobId}/message`, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
+  controlJob: (jobId: string, action: 'pause' | 'resume' | 'abort' | 'rollback', backupId?: string) =>
+    request<{ ok: boolean }>(`/api/jobs/${jobId}/control`, {
+      method: 'POST',
+      body: JSON.stringify({ action, backup_id: backupId || null }),
+    }),
+  resumeJob: (jobId: string, instructions = '') =>
+    request<UpgradeJob>(`/api/jobs/${jobId}/resume`, {
+      method: 'POST',
+      body: JSON.stringify({ instructions }),
+    }),
+  createRollingWave: (payload: {
+    cve_ids: string[];
+    target_ids?: string[];
+    autonomy_mode?: AutonomyMode;
+    require_backup?: boolean;
+    user_instructions?: string;
+  }) => request<UpgradeJob[]>('/api/jobs/rolling', { method: 'POST', body: JSON.stringify(payload) }),
+
+  // Settings
+  getSettings: () => request<AppSettings>('/api/settings'),
+  updateSettings: (payload: Record<string, any>) =>
+    request<AppSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  testAI: () => request<{ ok: boolean; message: string; reply?: string }>('/api/settings/test-ai', { method: 'POST' }),
+  testTelegram: () =>
+    request<{ ok: boolean; message: string; bot_username?: string }>('/api/settings/test-telegram', { method: 'POST' }),
+  runFleetSweep: () =>
+    request<{ ok: boolean; started: boolean; message: string }>('/api/settings/run-sweep', { method: 'POST' }),
+};
+
+export function createJobWebSocket(jobId: string): WebSocket {
+  const token = getToken() || '';
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = `${proto}//${window.location.host}/ws/jobs/${jobId}?token=${encodeURIComponent(token)}`;
+  return new WebSocket(url);
+}

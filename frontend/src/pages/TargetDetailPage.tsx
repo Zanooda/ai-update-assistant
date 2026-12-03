@@ -1,0 +1,1104 @@
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  Bot,
+  DatabaseBackup,
+  PackageSearch,
+  RotateCcw,
+  ShieldAlert,
+  Wrench,
+} from 'lucide-react';
+import { api } from '../api/client';
+import { JumphostChainPill, SeverityBadge, StatusBadge, TargetTypeIcon } from '../components/Badges';
+import type {
+  AutonomyMode,
+  AutoRemediateSeverity,
+  BackupRecord,
+  SoftwareItem,
+  Target,
+  UpgradeJob,
+  Vulnerability,
+} from '../types';
+
+export function TargetDetailPage() {
+  const { targetId } = useParams<{ targetId: string }>();
+  const navigate = useNavigate();
+  const [target, setTarget] = useState<Target | null>(null);
+  const [software, setSoftware] = useState<SoftwareItem[]>([]);
+  const [vulns, setVulns] = useState<Vulnerability[]>([]);
+  const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [jobs, setJobs] = useState<UpgradeJob[]>([]);
+  const [tab, setTab] = useState<'cves' | 'software' | 'backups' | 'probes' | 'jobs'>('cves');
+  const [swSearch, setSwSearch] = useState('');
+  const [swObsoleteOnly, setSwObsoleteOnly] = useState(false);
+  const [cveFixableOnly, setCveFixableOnly] = useState(true);
+  const [cveKevOnly, setCveKevOnly] = useState(false);
+  const [cveSeverity, setCveSeverity] = useState('');
+  const [cveSearch, setCveSearch] = useState('');
+  const [selectedCves, setSelectedCves] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  // Custom health probe form
+  const [probeName, setProbeName] = useState('');
+  const [probeType, setProbeType] = useState<'http' | 'command'>('http');
+  const [probeUrl, setProbeUrl] = useState('https://');
+  const [probeExpectedStatus, setProbeExpectedStatus] = useState('200');
+  const [probeCommand, setProbeCommand] = useState('');
+
+  // Launch AI Upgrade modal
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [upgradeScope, setUpgradeScope] = useState<'selected' | 'filtered' | 'all'>('filtered');
+  const [autonomyMode, setAutonomyMode] = useState<AutonomyMode>('plan_approval');
+  const [requireBackup, setRequireBackup] = useState(false);
+  const [instructions, setInstructions] = useState('');
+
+  // Auto-Remediation Policy modal
+  const [showPolicyModal, setShowPolicyModal] = useState(false);
+  const [polEnabled, setPolEnabled] = useState(false);
+  const [polMode, setPolMode] = useState<AutonomyMode>('plan_approval');
+  const [polMinSev, setPolMinSev] = useState<AutoRemediateSeverity>('HIGH');
+  const [polKevOnly, setPolKevOnly] = useState(false);
+  const [polBackup, setPolBackup] = useState(false);
+  const [polInstructions, setPolInstructions] = useState('');
+
+  const loadVulns = async (
+    fixable = cveFixableOnly,
+    kev = cveKevOnly,
+    sev = cveSeverity,
+    search = cveSearch
+  ) => {
+    if (!targetId) return;
+    const v = await api.listTargetVulns(targetId, {
+      status: 'open',
+      fixableOnly: fixable,
+      kevOnly: kev,
+      severity: sev || undefined,
+      search: search.trim() || undefined,
+    });
+    setVulns(v);
+  };
+
+  const loadAll = async () => {
+    if (!targetId) return;
+    try {
+      const [t, sw, v, b, j] = await Promise.all([
+        api.getTarget(targetId),
+        api.listTargetSoftware(targetId),
+        api.listTargetVulns(targetId, {
+          status: 'open',
+          fixableOnly: cveFixableOnly,
+          kevOnly: cveKevOnly,
+          severity: cveSeverity || undefined,
+          search: cveSearch.trim() || undefined,
+        }),
+        api.listTargetBackups(targetId),
+        api.listJobs(targetId),
+      ]);
+      setTarget(t);
+      setAutonomyMode(t.autonomy_mode === 'interactive' || t.autonomy_mode === 'semi_autonomous' ? 'plan_approval' : t.autonomy_mode);
+      setSoftware(sw);
+      setVulns(v);
+      setBackups(b);
+      setJobs(j);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+  }, [targetId]);
+
+  useEffect(() => {
+    if (!targetId) return;
+    const timer = setTimeout(() => {
+      loadVulns(cveFixableOnly, cveKevOnly, cveSeverity, cveSearch).catch(() => {});
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [targetId, cveFixableOnly, cveKevOnly, cveSeverity, cveSearch]);
+
+  const filteredCveIds = Array.from(new Set(vulns.map((v) => v.cve_id)));
+  const filteredPackages = Array.from(new Set(vulns.map((v) => v.package_name)));
+  const activeFilterTags: string[] = [];
+  if (cveFixableOnly) activeFilterTags.push('Fixable only');
+  if (cveKevOnly) activeFilterTags.push('KEV only');
+  if (cveSeverity) activeFilterTags.push(`Severity: ${cveSeverity}`);
+  if (cveSearch.trim()) activeFilterTags.push(`Search: "${cveSearch.trim()}"`);
+  const hasExplicitFilter = cveKevOnly || Boolean(cveSeverity) || Boolean(cveSearch.trim());
+  const hasAnyCveFilter = activeFilterTags.length > 0;
+  const allFilteredSelected =
+    filteredCveIds.length > 0 && filteredCveIds.every((id) => selectedCves.has(id));
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedCves((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        filteredCveIds.forEach((id) => next.delete(id));
+      } else {
+        filteredCveIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const openUpgradeModal = (forcedScope?: 'selected' | 'filtered' | 'all') => {
+    if (forcedScope) {
+      setUpgradeScope(forcedScope);
+    } else if (selectedCves.size > 0) {
+      setUpgradeScope('selected');
+    } else if (hasAnyCveFilter) {
+      setUpgradeScope('filtered');
+    } else {
+      setUpgradeScope('all');
+    }
+    setShowUpgradeModal(true);
+  };
+
+  const toggleCve = (cveId: string) => {
+    setSelectedCves((prev) => {
+      const next = new Set(prev);
+      if (next.has(cveId)) next.delete(cveId);
+      else next.add(cveId);
+      return next;
+    });
+  };
+
+  const runInventory = async () => {
+    if (!targetId) return;
+    setBusy('inventory');
+    setError('');
+    try {
+      await api.collectInventory(targetId);
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const runScan = async () => {
+    if (!targetId) return;
+    setBusy('scan');
+    setError('');
+    setNotice('');
+    try {
+      const run = await api.scanTarget(targetId);
+      await loadAll();
+      const total = run.critical_count + run.high_count + run.medium_count + run.low_count + run.unknown_count;
+      const engines = (run.scanner_engines_json || []).join(', ') || 'none';
+      setNotice(
+        `CVE scan completed (engines: ${engines}) — ${total} open finding(s): ${run.critical_count} Critical, ${run.high_count} High, ${run.medium_count} Medium, ${run.low_count} Low.`
+      );
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const runBackup = async () => {
+    if (!targetId) return;
+    setBusy('backup');
+    setError('');
+    try {
+      await api.triggerBackup(targetId, [], 'Manual pre-maintenance snapshot');
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleRestore = async (backupId: string) => {
+    if (!confirm('Restore this snapshot/backup on the target system?')) return;
+    setBusy(`restore:${backupId}`);
+    try {
+      const res = await api.restoreBackup(backupId);
+      alert(res.message);
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const launchAIUpgrade = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!targetId) return;
+    const scopeCveIds =
+      upgradeScope === 'selected'
+        ? Array.from(selectedCves)
+        : upgradeScope === 'filtered'
+          ? filteredCveIds
+          : [];
+    if (upgradeScope === 'filtered' && scopeCveIds.length === 0) {
+      setError('No CVEs match the current filter. Adjust the filter or switch scope to "All open CVEs / Custom".');
+      return;
+    }
+    setBusy('launch');
+    try {
+      const job = await api.createJob({
+        target_id: targetId,
+        cve_ids: scopeCveIds,
+        autonomy_mode: autonomyMode,
+        require_backup: requireBackup,
+        user_instructions: instructions,
+      });
+      navigate(`/jobs/${job.id}`);
+    } catch (err: any) {
+      setError(err.message);
+      setBusy('');
+    }
+  };
+
+  if (!target) {
+    return <div className="text-sm text-slate-500">{error || 'Loading target details...'}</div>;
+  }
+
+  const handleAddProbe = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!targetId) return;
+    const nextProbe =
+      probeType === 'http'
+        ? { name: probeName.trim() || probeUrl, type: 'http' as const, url: probeUrl.trim(), expected_status: Number(probeExpectedStatus) || 200 }
+        : { name: probeName.trim() || probeCommand, type: 'command' as const, command: probeCommand.trim() };
+    const updatedProbes = [...(target.health_probes_json || []), nextProbe];
+    await api.updateTarget(targetId, { health_probes: updatedProbes });
+    setProbeName('');
+    setProbeCommand('');
+    await loadAll();
+  };
+
+  const handleDeleteProbe = async (idx: number) => {
+    if (!targetId) return;
+    const updatedProbes = (target.health_probes_json || []).filter((_, i) => i !== idx);
+    await api.updateTarget(targetId, { health_probes: updatedProbes });
+    await loadAll();
+  };
+
+  const openPolicyModal = () => {
+    const ap = target.auto_remediate_policy_json || {};
+    setPolEnabled(Boolean(ap.enabled));
+    setPolMode((ap.autonomy_mode as AutonomyMode) || target.autonomy_mode || 'plan_approval');
+    setPolMinSev((ap.min_severity as AutoRemediateSeverity) || 'HIGH');
+    setPolKevOnly(Boolean(ap.kev_only));
+    setPolBackup(Boolean(ap.require_backup));
+    setPolInstructions(ap.user_instructions || '');
+    setShowPolicyModal(true);
+  };
+
+  const saveAutoRemediatePolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!targetId) return;
+    setBusy('policy');
+    setError('');
+    try {
+      await api.updateTarget(targetId, {
+        auto_remediate_policy: {
+          enabled: polEnabled,
+          autonomy_mode: polMode,
+          min_severity: polMinSev,
+          kev_only: polKevOnly,
+          require_backup: polBackup,
+          user_instructions: polInstructions.trim(),
+        },
+      });
+      setShowPolicyModal(false);
+      await loadAll();
+      setNotice(
+        polEnabled
+          ? `Auto-remediation enabled (${polMode}, ≥${polMinSev}${polKevOnly ? ', KEV only' : ''}).`
+          : 'Auto-remediation disabled for this target.'
+      );
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const filteredSoftware = software.filter((s) => {
+    if (swObsoleteOnly && !s.metadata_json?.obsolete) return false;
+    if (swSearch && !s.name.toLowerCase().includes(swSearch.toLowerCase())) return false;
+    return true;
+  });
+  const obsoleteCount = software.filter((s) => s.metadata_json?.obsolete).length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <Link to="/targets" className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-900 mb-2">
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Systems
+          </Link>
+          <div className="flex items-center gap-3 flex-wrap">
+            <TargetTypeIcon type={target.target_type} className="w-6 h-6" />
+            <h1 className="text-2xl font-bold text-slate-900">{target.name}</h1>
+            <StatusBadge status={target.status} />
+            <button
+              onClick={openPolicyModal}
+              className={`text-xs px-2.5 py-1 rounded-full border font-medium transition-colors ${
+                target.auto_remediate_policy_json?.enabled
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+              }`}
+              title="Configure automatic CVE remediation policy for this target"
+            >
+              {target.auto_remediate_policy_json?.enabled
+                ? `Auto-Patch: ${target.auto_remediate_policy_json.autonomy_mode || 'plan_approval'} · ≥${target.auto_remediate_policy_json.min_severity || 'HIGH'}${target.auto_remediate_policy_json.kev_only ? ' · KEV' : ''}`
+                : 'Auto-Patch: Off (Configure)'}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 mt-1.5 text-xs text-slate-500">
+            <span>{target.os_info_json.pretty_name || target.target_type}</span>
+            <JumphostChainPill chain={target.jumphost_chain} targetLabel={target.name} />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={runInventory}
+            disabled={busy !== ''}
+            className="px-3 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300 flex items-center gap-1.5"
+          >
+            <PackageSearch className="w-3.5 h-3.5" />
+            {busy === 'inventory' ? 'Collecting...' : 'Collect Inventory'}
+          </button>
+          <button
+            onClick={runScan}
+            disabled={busy !== ''}
+            className="px-3 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300 flex items-center gap-1.5"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            {busy === 'scan' ? 'Scanning...' : 'Scan CVEs'}
+          </button>
+          <button
+            onClick={runBackup}
+            disabled={busy !== ''}
+            className="px-3 py-2 rounded-lg bg-teal-50 hover:bg-teal-100 text-xs font-medium text-teal-800 border border-teal-200 flex items-center gap-1.5"
+          >
+            <DatabaseBackup className="w-3.5 h-3.5" />
+            {busy === 'backup' ? 'Snapshotting...' : 'Snapshot Now'}
+          </button>
+          <button
+            onClick={() => openUpgradeModal()}
+            className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-1.5"
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            AI Remediate (
+            {selectedCves.size > 0
+              ? `${selectedCves.size} selected`
+              : hasExplicitFilter
+                ? `${filteredCveIds.length} filtered`
+                : cveFixableOnly
+                  ? `${filteredCveIds.length} fixable`
+                  : filteredCveIds.length > 0
+                    ? `${filteredCveIds.length} open`
+                    : 'All / Custom'}
+            )
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>
+      )}
+      {notice && (
+        <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between gap-2">
+          <span>{notice}</span>
+          <button onClick={() => setNotice('')} className="text-emerald-700 hover:text-emerald-950 font-semibold">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {(target.os_info_json.reboot_required || (target.os_info_json.stale_services || []).length > 0) && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1">
+          {target.os_info_json.reboot_required && (
+            <div>
+              <strong>Reboot required:</strong>{' '}
+              {(target.os_info_json.reboot_required_pkgs || []).join(', ') || 'Kernel or core libraries updated on disk.'}
+            </div>
+          )}
+          {(target.os_info_json.stale_services || []).length > 0 && (
+            <div>
+              <strong>Services running outdated libraries in memory:</strong>{' '}
+              <span className="font-mono">{(target.os_info_json.stale_services || []).join(', ')}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-1 border-b border-slate-200">
+        {[
+          { id: 'cves', label: `Open CVEs (${vulns.length})` },
+          { id: 'software', label: `Software Inventory (${software.length})` },
+          { id: 'backups', label: `Snapshots & Backups (${backups.length})` },
+          { id: 'probes', label: `Health Probes (${(target.health_probes_json || []).length})` },
+          { id: 'jobs', label: `AI Upgrade Jobs (${jobs.length})` },
+        ].map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id as any)}
+            className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors ${
+              tab === t.id
+                ? 'border-blue-600 text-blue-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Tab Content */}
+      {tab === 'cves' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 text-xs">
+              <button
+                onClick={() => setCveFixableOnly(true)}
+                className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                  cveFixableOnly
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                    : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                }`}
+              >
+                Fixable only
+              </button>
+              <button
+                onClick={() => setCveFixableOnly(false)}
+                className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                  !cveFixableOnly
+                    ? 'bg-slate-900 text-white border border-slate-900'
+                    : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                }`}
+              >
+                All (incl. unfixed)
+              </button>
+            </div>
+            <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50/70 border border-red-200 text-xs font-medium text-red-700">
+              <input
+                type="checkbox"
+                checked={cveKevOnly}
+                onChange={(e) => setCveKevOnly(e.target.checked)}
+              />
+              KEV only
+            </label>
+            <select
+              value={cveSeverity}
+              onChange={(e) => setCveSeverity(e.target.value)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+            >
+              <option value="">All Severities</option>
+              <option value="CRITICAL">CRITICAL</option>
+              <option value="HIGH">HIGH</option>
+              <option value="MEDIUM">MEDIUM</option>
+              <option value="LOW">LOW</option>
+              <option value="UNKNOWN">UNKNOWN</option>
+            </select>
+            <input
+              value={cveSearch}
+              onChange={(e) => setCveSearch(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && loadVulns(cveFixableOnly, cveKevOnly, cveSeverity, cveSearch)}
+              placeholder="Search CVE or package..."
+              className="flex-1 min-w-[200px] max-w-sm px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+            />
+            <button
+              onClick={() => loadVulns(cveFixableOnly, cveKevOnly, cveSeverity, cveSearch)}
+              className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
+            >
+              Filter
+            </button>
+          </div>
+
+          <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th className="p-3 w-8">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAllFiltered}
+                      disabled={filteredCveIds.length === 0}
+                      title="Select all matching CVEs"
+                    />
+                  </th>
+                  <th className="p-3">CVE / Advisory</th>
+                  <th className="p-3">Severity</th>
+                  <th className="p-3">Package / Image</th>
+                  <th className="p-3">Fix Status</th>
+                  <th className="p-3">Engine</th>
+                  <th className="p-3">Summary</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {vulns.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-8 text-center text-slate-500">
+                      {cveFixableOnly
+                        ? 'No fixable CVEs found. Toggle "All (incl. unfixed)" to view advisories without a distro patch yet.'
+                        : 'No open CVEs found. Run Collect Inventory followed by Scan CVEs.'}
+                    </td>
+                  </tr>
+                ) : (
+                  vulns.map((v) => {
+                    const href = v.references_json[0] || `https://osv.dev/vulnerability/${v.cve_id}`;
+                    return (
+                      <tr key={v.id} className="hover:bg-slate-50">
+                        <td className="p-3">
+                          <input
+                            type="checkbox"
+                            checked={selectedCves.has(v.cve_id)}
+                            onChange={() => toggleCve(v.cve_id)}
+                          />
+                        </td>
+                        <td className="p-3 font-mono font-semibold whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <a
+                              href={href}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-blue-700 hover:text-blue-900 underline decoration-blue-300"
+                            >
+                              {v.cve_id}
+                            </a>
+                            {v.is_kev && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-sans font-bold bg-red-600 text-white" title="CISA Known Exploited Vulnerability">
+                                KEV
+                              </span>
+                            )}
+                            {typeof v.epss_score === 'number' && v.epss_score >= 0.05 && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-sans bg-amber-50 text-amber-800 border border-amber-200">
+                                EPSS {(v.epss_score * 100).toFixed(0)}%
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          <SeverityBadge severity={v.severity} />
+                        </td>
+                        <td className="p-3 font-mono text-slate-900">{v.package_name}</td>
+                        <td className="p-3 font-mono whitespace-nowrap">
+                          {v.fixed_version ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="text-rose-700">{v.installed_version}</span>
+                              <span className="text-slate-400">→</span>
+                              <span className="text-emerald-700 font-semibold">{v.fixed_version}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-2">
+                              <span className="text-slate-600">{v.installed_version}</span>
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-sans bg-slate-100 text-slate-600 border border-slate-200">
+                                No fix available
+                              </span>
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3 uppercase text-[10px] text-slate-500">{v.source_engine}</td>
+                        <td className="p-3 text-slate-600 max-w-md truncate" title={v.summary}>
+                          {v.summary || '—'}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'software' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <input
+              value={swSearch}
+              onChange={(e) => setSwSearch(e.target.value)}
+              placeholder="Filter packages, containers, Helm charts, lockfiles..."
+              className="w-full max-w-md px-3.5 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+            />
+            {obsoleteCount > 0 && (
+              <>
+                <label className="flex items-center gap-2 text-xs text-slate-700 px-3 py-2 rounded-lg bg-white border border-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={swObsoleteOnly}
+                    onChange={(e) => setSwObsoleteOnly(e.target.checked)}
+                  />
+                  Obsolete / leftover only ({obsoleteCount})
+                </label>
+                <button
+                  onClick={() => {
+                    setInstructions('Safely review and clean up obsolete/leftover local packages (e.g. old kernels or EOL libraries no longer needed by running services) without removing any actively required software.');
+                    openUpgradeModal('all');
+                  }}
+                  className="px-3 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-xs font-medium text-amber-900 border border-amber-300"
+                >
+                  Clean up obsolete with AI
+                </button>
+              </>
+            )}
+          </div>
+          <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th className="p-3">Name</th>
+                  <th className="p-3">Type</th>
+                  <th className="p-3">Ecosystem</th>
+                  <th className="p-3">Installed Version</th>
+                  <th className="p-3">Available Update</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {filteredSoftware.slice(0, 250).map((s) => (
+                  <tr key={s.id} className="hover:bg-slate-50">
+                    <td className="p-3 font-mono text-slate-900">
+                      {s.name}
+                      {s.metadata_json?.obsolete && (
+                        <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-sans bg-amber-50 text-amber-800 border border-amber-200">
+                          obsolete
+                        </span>
+                      )}
+                    </td>
+                    <td className="p-3 text-slate-600">{s.source_type}</td>
+                    <td className="p-3 text-slate-600">{s.ecosystem}</td>
+                    <td className="p-3 font-mono text-slate-700">{s.version}</td>
+                    <td className="p-3 font-mono text-emerald-700 font-medium">{s.available_version || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'probes' && (
+        <div className="space-y-4">
+          <form onSubmit={handleAddProbe} className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs space-y-3">
+            <div className="text-xs font-semibold text-slate-900">Add Custom Post-Upgrade Health Probe</div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+              <input
+                value={probeName}
+                onChange={(e) => setProbeName(e.target.value)}
+                placeholder="Probe name (e.g. Web Homepage)"
+                className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+              />
+              <select
+                value={probeType}
+                onChange={(e) => setProbeType(e.target.value as 'http' | 'command')}
+                className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+              >
+                <option value="http">HTTP Endpoint Check</option>
+                <option value="command">Shell Command Check (exit 0)</option>
+              </select>
+              {probeType === 'http' ? (
+                <>
+                  <input
+                    required
+                    value={probeUrl}
+                    onChange={(e) => setProbeUrl(e.target.value)}
+                    placeholder="https://my-app.local/health"
+                    className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      value={probeExpectedStatus}
+                      onChange={(e) => setProbeExpectedStatus(e.target.value)}
+                      placeholder="200"
+                      className="w-20 px-2.5 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+                    />
+                    <button
+                      type="submit"
+                      className="flex-1 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
+                    >
+                      Add
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <input
+                    required
+                    value={probeCommand}
+                    onChange={(e) => setProbeCommand(e.target.value)}
+                    placeholder="nginx -t && curl -sf http://127.0.0.1/"
+                    className="sm:col-span-2 px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
+                  >
+                    Add Probe
+                  </button>
+                </>
+              )}
+            </div>
+          </form>
+
+          <div className="space-y-2">
+            {(target.health_probes_json || []).length === 0 ? (
+              <div className="p-8 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+                No custom probes configured yet. Add an HTTP or command probe to automatically validate application health after upgrades.
+              </div>
+            ) : (
+              (target.health_probes_json || []).map((p, idx) => (
+                <div key={idx} className="p-3.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="font-semibold text-slate-900">{p.name}</div>
+                    <div className="font-mono text-slate-600 mt-0.5">
+                      {p.type === 'http' ? `HTTP GET ${p.url} (expect ${p.expected_status || 200})` : `$ ${p.command}`}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => handleDeleteProbe(idx)}
+                    className="px-2.5 py-1 rounded bg-white hover:bg-red-50 text-red-600 border border-slate-200"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'backups' && (
+        <div className="space-y-3">
+          {backups.length === 0 ? (
+            <div className="p-8 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+              No snapshots or backups recorded for this target yet.
+            </div>
+          ) : (
+            backups.map((b) => (
+              <div key={b.id} className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-teal-800">{b.provider}</span>
+                    <StatusBadge status={b.status} />
+                    <span className="text-xs text-slate-500">{new Date(b.created_at).toLocaleString()}</span>
+                  </div>
+                  <div className="text-xs font-mono text-slate-800">Ref: {b.snapshot_ref}</div>
+                  {b.rollback_instructions && (
+                    <pre className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 p-2 rounded mt-1 whitespace-pre-wrap">
+                      {b.rollback_instructions}
+                    </pre>
+                  )}
+                  {b.error_message && <div className="text-xs text-red-600">{b.error_message}</div>}
+                </div>
+                {b.status === 'created' && (
+                  <button
+                    onClick={() => handleRestore(b.id)}
+                    disabled={busy !== ''}
+                    className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-xs font-medium text-amber-900 border border-amber-300 flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Restore
+                  </button>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === 'jobs' && (
+        <div className="space-y-2.5">
+          {jobs.length === 0 ? (
+            <div className="p-8 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+              No AI upgrade jobs run on this target yet.
+            </div>
+          ) : (
+            jobs.map((j) => (
+              <Link
+                key={j.id}
+                to={`/jobs/${j.id}`}
+                className="block p-4 rounded-xl bg-white border border-slate-200 hover:border-blue-400 transition-colors"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-sm font-medium text-slate-900">
+                    <Bot className="w-4 h-4 text-blue-600" />
+                    Job {j.id.slice(0, 8)} · {j.autonomy_mode}
+                  </div>
+                  <StatusBadge status={j.status} />
+                </div>
+                <div className="text-xs text-slate-500 mt-1">
+                  {j.summary || j.error_message || `Targeting ${j.selected_cves_json.length || 'open'} CVE(s)`}
+                </div>
+              </Link>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Launch AI Upgrade Modal */}
+      {showUpgradeModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 shadow-xl">
+            <h2 className="text-lg font-bold text-slate-900 mb-1 flex items-center gap-2">
+              <Wrench className="w-5 h-5 text-blue-600" />
+              Launch AI Upgrade & Remediation
+            </h2>
+            <p className="text-xs text-slate-500 mb-3">
+              Target: <span className="text-slate-900 font-semibold">{target.name}</span>
+            </p>
+            <div className="mb-4 p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+              <div className="text-xs font-semibold text-slate-800">Remediation Scope</div>
+              <div className="flex flex-wrap gap-1.5">
+                {selectedCves.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setUpgradeScope('selected')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                      upgradeScope === 'selected'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    Selected CVEs ({selectedCves.size})
+                  </button>
+                )}
+                {hasAnyCveFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setUpgradeScope('filtered')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                      upgradeScope === 'filtered'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    Filtered CVEs ({filteredCveIds.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setUpgradeScope('all')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                    upgradeScope === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  All open CVEs / Custom
+                </button>
+              </div>
+              {upgradeScope === 'filtered' && (
+                <div className="text-[11px] text-slate-600 space-y-1.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-slate-500">Active filter:</span>
+                    {activeFilterTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-medium"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                  {filteredCveIds.length > 0 ? (
+                    <div>
+                      Will remediate <strong>{filteredCveIds.length}</strong> CVE(s) across{' '}
+                      <strong>{filteredPackages.length}</strong> package(s):{' '}
+                      <span className="font-mono text-slate-700">
+                        {filteredPackages.slice(0, 6).join(', ')}
+                        {filteredPackages.length > 6 ? ` +${filteredPackages.length - 6} more` : ''}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                      No CVEs match this filter. Adjust the filter or switch to "All open CVEs / Custom".
+                    </div>
+                  )}
+                </div>
+              )}
+              {upgradeScope === 'selected' && (
+                <div className="text-[11px] text-slate-600 pt-1">
+                  Will remediate <strong>{selectedCves.size}</strong> manually checked CVE(s).
+                </div>
+              )}
+              {upgradeScope === 'all' && (
+                <div className="text-[11px] text-slate-600 pt-1">
+                  Will consider all open CVEs on this target (or follow your custom instructions below).
+                </div>
+              )}
+            </div>
+            <form onSubmit={launchAIUpgrade} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Execution Autonomy Mode</label>
+                <select
+                  value={autonomyMode}
+                  onChange={(e) => setAutonomyMode(e.target.value as AutonomyMode)}
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900"
+                >
+                  <option value="plan_approval">Approve Plan Only (default — auto-runs non-destructive steps)</option>
+                  <option value="autonomous">Fully Autonomous (runs end-to-end without plan pause)</option>
+                  <option value="interactive">Step-by-Step (approve every command)</option>
+                </select>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 p-3 rounded-lg bg-slate-50 border border-slate-200">
+                <input
+                  type="checkbox"
+                  checked={requireBackup}
+                  onChange={(e) => setRequireBackup(e.target.checked)}
+                />
+                <span>
+                  <strong>Create pre-upgrade snapshot/backup</strong> (optional — off by default; blocks mutations if enabled and backup fails)
+                </span>
+              </label>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Additional Instructions for AI (optional)</label>
+                <textarea
+                  rows={3}
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  placeholder="e.g. Avoid rebooting kernel during business hours; upgrade nginx Helm release with zero downtime..."
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowUpgradeModal(false)}
+                  className="px-4 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy === 'launch' || (upgradeScope === 'filtered' && filteredCveIds.length === 0)}
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white"
+                >
+                  {busy === 'launch' ? 'Starting...' : 'Start AI Upgrade'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Auto-Remediation Policy Modal */}
+      {showPolicyModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 shadow-xl">
+            <h2 className="text-lg font-bold text-slate-900 mb-1">
+              Auto-Remediation Policy — {target.name}
+            </h2>
+            <p className="text-xs text-slate-500 mb-4">
+              Automatically trigger an AI upgrade job when a scheduled or manual CVE scan discovers fixable CVEs on this target.
+            </p>
+            <form onSubmit={saveAutoRemediatePolicy} className="space-y-4">
+              <label className="flex items-start gap-2.5 text-xs text-slate-800 p-3 rounded-lg bg-emerald-50/60 border border-emerald-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={polEnabled}
+                  onChange={(e) => setPolEnabled(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="text-emerald-950">Enable automatic remediation for fixable CVEs</strong>
+                  <span className="block text-[11px] text-slate-600 mt-0.5">
+                    Never overlaps with an already running upgrade job, and skips identical failed CVE sets during a 6h cooldown.
+                  </span>
+                </span>
+              </label>
+
+              {polEnabled && (
+                <div className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Execution Approval Policy</label>
+                    <select
+                      value={polMode}
+                      onChange={(e) => setPolMode(e.target.value as AutonomyMode)}
+                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900"
+                    >
+                      <option value="plan_approval">Approve Plan First (notifies via Web &amp; Telegram)</option>
+                      <option value="autonomous">Fully Auto-Approved (runs end-to-end automatically)</option>
+                      <option value="interactive">Step-by-Step (approve every command)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Minimum Fixable Severity</label>
+                    <select
+                      value={polMinSev}
+                      onChange={(e) => setPolMinSev(e.target.value as AutoRemediateSeverity)}
+                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900"
+                    >
+                      <option value="CRITICAL">CRITICAL only</option>
+                      <option value="HIGH">HIGH &amp; CRITICAL</option>
+                      <option value="MEDIUM">MEDIUM &amp; above</option>
+                      <option value="LOW">LOW &amp; above</option>
+                      <option value="ALL">All fixable CVEs</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-2 text-xs text-slate-700">
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={polKevOnly}
+                        onChange={(e) => setPolKevOnly(e.target.checked)}
+                      />
+                      <span>Trigger only for CISA KEV (actively exploited) CVEs</span>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={polBackup}
+                        onChange={(e) => setPolBackup(e.target.checked)}
+                      />
+                      <span>Require pre-upgrade snapshot/backup (off by default)</span>
+                    </label>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Standing Instructions (optional)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={polInstructions}
+                      onChange={(e) => setPolInstructions(e.target.value)}
+                      placeholder="e.g. Avoid rebooting during business hours; preserve existing config files."
+                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPolicyModal(false)}
+                  className="px-4 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy === 'policy'}
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white"
+                >
+                  {busy === 'policy' ? 'Saving...' : 'Save Policy'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
