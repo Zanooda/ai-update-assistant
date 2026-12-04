@@ -1,22 +1,30 @@
 import { useEffect, useState } from 'react';
 import {
   Bot,
+  Check,
   CheckCircle2,
   Clock,
   Download,
   Lock,
   MessageCircle,
+  Monitor,
+  Moon,
+  Palette,
   RefreshCw,
   Save,
   Shield,
+  Sun,
   Upload,
   Wifi,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { useTheme, useVisualTheme, type ThemeChoice, type VisualTheme } from '../components/theme';
 import type { AppSettings, AutonomyMode } from '../types';
 
 export function SettingsPage() {
+  const { choice: colorMode, setChoice: setColorMode } = useTheme();
+  const { visualTheme, setVisualTheme } = useVisualTheme();
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [baseUrl, setBaseUrl] = useState('https://api.openai.com/v1');
   const [apiKey, setApiKey] = useState('');
@@ -304,8 +312,109 @@ export function SettingsPage() {
       <div>
         <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">Settings & AI Inference</h1>
         <p className="text-sm text-slate-500 mt-0.5">
-          Configure your OpenAI-compatible inference endpoint, hybrid CVE scanners, and default AI autonomy guardrails.
+          Configure appearance, your OpenAI-compatible inference endpoint, hybrid CVE scanners, and default AI autonomy guardrails.
         </p>
+      </div>
+
+      {/* Appearance & Visual Theme (instant, per-browser preference) */}
+      <div className="p-6 rounded-xl bg-surface border border-line shadow-card space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <Palette className="w-4 h-4 text-brand" />
+            Appearance & Visual Theme
+          </h2>
+          <span className="text-[11px] text-slate-500">Applies immediately · saved per browser</span>
+        </div>
+
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-slate-700">Visual Theme</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {(
+              [
+                {
+                  id: 'modern' as VisualTheme,
+                  title: 'Modern (Current)',
+                  desc: 'Warm stone neutrals, single forest-green accent, minimal dot badges, and IBM Plex typography.',
+                  swatches: ['#f6f5f2', '#161614', '#17694a', '#d03b3b'],
+                },
+                {
+                  id: 'classic' as VisualTheme,
+                  title: 'Classic (Previous)',
+                  desc: 'Cool slate surfaces, vibrant blue & emerald accents, elevated cards, and bordered pill badges.',
+                  swatches: ['#f8fafc', '#2563eb', '#10b981', '#dc2626'],
+                },
+              ]
+            ).map((opt) => {
+              const active = visualTheme === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setVisualTheme(opt.id)}
+                  aria-pressed={active}
+                  className={`text-left p-3.5 rounded-lg border transition-colors ${
+                    active
+                      ? 'border-brand bg-brand-soft/40 ring-1 ring-brand/40'
+                      : 'border-line bg-surface hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-slate-900">{opt.title}</span>
+                    {active && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-brand">
+                        <Check className="w-3.5 h-3.5" /> Active
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">{opt.desc}</p>
+                  <div className="flex items-center gap-1.5 mt-2.5">
+                    {opt.swatches.map((hex) => (
+                      <span
+                        key={hex}
+                        className="w-4 h-4 rounded-sm border border-black/15"
+                        style={{ backgroundColor: hex }}
+                        aria-hidden
+                      />
+                    ))}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-line">
+          <div>
+            <div className="text-xs font-medium text-slate-700">Color Mode</div>
+            <div className="text-[11px] text-slate-500">Works with both Modern and Classic themes.</div>
+          </div>
+          <div role="radiogroup" aria-label="Color mode" className="inline-flex rounded-lg border border-line p-0.5 bg-canvas">
+            {(
+              [
+                { value: 'light' as ThemeChoice, label: 'Light', icon: Sun },
+                { value: 'system' as ThemeChoice, label: 'System', icon: Monitor },
+                { value: 'dark' as ThemeChoice, label: 'Dark', icon: Moon },
+              ]
+            ).map(({ value, label, icon: Icon }) => {
+              const active = colorMode === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setColorMode(value)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                    active ? 'bg-surface text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       <form onSubmit={handleSave} className="space-y-6">

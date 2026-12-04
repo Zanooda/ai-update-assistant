@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from '../types';
-import { useTheme, type ThemeChoice } from './theme';
+import { useIsClassic, useTheme, type ThemeChoice } from './theme';
 
 interface LayoutProps {
   user: User;
@@ -53,6 +53,7 @@ function Brand() {
 }
 
 function NavList({ onNavigate }: { onNavigate?: () => void }) {
+  const classic = useIsClassic();
   return (
     <nav className="flex-1 min-h-0 px-2.5 py-3 space-y-4 overflow-y-auto" aria-label="Main">
       {groups.map((g, gi) => (
@@ -69,7 +70,9 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
                   className={({ isActive }) =>
                     `flex items-center gap-2.5 px-2.5 py-2.5 lg:py-1.5 rounded-md text-[13px] transition-colors duration-100 ${
                       isActive
-                        ? 'bg-slate-100 text-slate-900 font-medium'
+                        ? classic
+                          ? 'bg-blue-50 text-blue-700 font-semibold border border-blue-200'
+                          : 'bg-slate-100 text-slate-900 font-medium'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'
                     }`
                   }

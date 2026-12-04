@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getToken, setToken } from './api/client';
 import { sortTargets, sortVulnerabilities } from './components/SortableHeader';
+import { applyVisualTheme, readVisualTheme } from './components/theme';
 import type { Target, Vulnerability } from './types';
 
 describe('API token helpers', () => {
@@ -143,5 +144,34 @@ describe('sortTargets', () => {
     expect(sortTargets(list, 'total_cves', 'desc').map((t) => t.name)).toEqual(['web-10', 'db-1', 'web-2']);
     // PKGs desc: web-2 (350) > web-10 (100) > db-1 (50)
     expect(sortTargets(list, 'software_count', 'desc').map((t) => t.name)).toEqual(['web-2', 'web-10', 'db-1']);
+  });
+});
+
+describe('visual theme helpers', () => {
+  it('defaults to modern and switches cleanly to classic via localStorage and data-theme', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    });
+    const attrs = new Map<string, string>();
+    vi.stubGlobal('document', {
+      documentElement: {
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+      },
+    });
+
+    expect(readVisualTheme()).toBe('modern');
+    applyVisualTheme('classic');
+    expect(attrs.get('data-theme')).toBe('classic');
+
+    store.set('ua-visual-theme', 'classic');
+    expect(readVisualTheme()).toBe('classic');
+
+    applyVisualTheme('modern');
+    expect(attrs.has('data-theme')).toBe(false);
   });
 });
