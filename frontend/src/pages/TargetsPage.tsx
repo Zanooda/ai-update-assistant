@@ -64,6 +64,8 @@ export function TargetsPage() {
   const [pveVmid, setPveVmid] = useState('');
   const [pveVmType, setPveVmType] = useState('qemu');
   const [hetznerServerId, setHetznerServerId] = useState('');
+  const [kvNamespace, setKvNamespace] = useState('');
+  const [kvVmName, setKvVmName] = useState('');
 
   const load = async () => {
     try {
@@ -80,7 +82,7 @@ export function TargetsPage() {
   }, []);
 
   const sshCreds = creds.filter((c) => c.kind === 'ssh');
-  const hyperCreds = creds.filter((c) => c.kind === 'hypervisor_proxmox' || c.kind === 'hypervisor_hetzner');
+  const hyperCreds = creds.filter((c) => c.kind === 'hypervisor_proxmox' || c.kind === 'hypervisor_hetzner' || c.kind === 'kubeconfig');
   const selectedHyperCred = hyperCreds.find((c) => c.id === hyperCredId);
 
   const primaryCredChoices =
@@ -142,6 +144,8 @@ export function TargetsPage() {
     setPveVmid(t.hypervisor_config_json?.vmid || '');
     setPveVmType(t.hypervisor_config_json?.vm_type || 'qemu');
     setHetznerServerId(t.hypervisor_config_json?.server_id || '');
+    setKvNamespace(t.hypervisor_config_json?.namespace || '');
+    setKvVmName(t.hypervisor_config_json?.vm_name || '');
     setShowModal(true);
   };
 
@@ -164,6 +168,8 @@ export function TargetsPage() {
       hypervisor_config = { provider: 'proxmox', node: pveNode, vmid: pveVmid, vm_type: pveVmType };
     } else if (selectedHyperCred?.kind === 'hypervisor_hetzner') {
       hypervisor_config = { provider: 'hetzner', server_id: hetznerServerId };
+    } else if (selectedHyperCred?.kind === 'kubeconfig') {
+      hypervisor_config = { provider: 'kubevirt', namespace: kvNamespace.trim(), vm_name: kvVmName.trim() };
     }
 
     const parsedTags = tags
@@ -813,6 +819,16 @@ export function TargetsPage() {
 
                 {selectedHyperCred?.kind === 'hypervisor_hetzner' && (
                   <input value={hetznerServerId} onChange={(e) => setHetznerServerId(e.target.value)} placeholder="Hetzner Cloud Server ID (e.g. 12345678)" className={inputCls} />
+                )}
+
+                {selectedHyperCred?.kind === 'kubeconfig' && (
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input value={kvNamespace} onChange={(e) => setKvNamespace(e.target.value)} placeholder="VM namespace (e.g. default)" className={inputCls} />
+                      <input value={kvVmName} onChange={(e) => setKvVmName(e.target.value)} placeholder="VirtualMachine name (e.g. my-vm)" className={inputCls} />
+                    </div>
+                    <p className="text-xs text-slate-500">KubeVirt / OpenShift Virtualization: creates a VirtualMachineSnapshot on the cluster hosting this VM.</p>
+                  </div>
                 )}
               </div>
 
