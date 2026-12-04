@@ -232,7 +232,7 @@ export function VulnerabilitiesPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Fleet CVE Explorer</h1>
+          <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">Fleet CVE Explorer</h1>
           <p className="text-sm text-slate-500 mt-0.5">
             All vulnerabilities discovered via OSV.dev and Trivy across your Linux, Docker, and Kubernetes targets.
           </p>
@@ -243,7 +243,7 @@ export function VulnerabilitiesPage() {
             setShowRemediateModal(true);
           }}
           disabled={scopedCveIds.length === 0}
-          className="w-full sm:w-auto min-h-11 sm:min-h-0 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+          className="w-full sm:w-auto min-h-11 sm:min-h-0 px-3.5 py-2 rounded-lg btn-primary disabled:opacity-50 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
         >
           <Wrench className="w-3.5 h-3.5" />
           AI Remediate (
@@ -267,13 +267,13 @@ export function VulnerabilitiesPage() {
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && load()}
             placeholder="Search CVE ID, package, image, namespace, pod..."
-            className="w-full pl-9 pr-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+            className="w-full pl-9 pr-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
           />
         </div>
         <select
           value={targetFilter}
           onChange={(e) => setTargetFilter(e.target.value)}
-          className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+          className="px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
         >
           <option value="">All Targets</option>
           {targets.map((t) => (
@@ -285,7 +285,7 @@ export function VulnerabilitiesPage() {
         <select
           value={severity}
           onChange={(e) => setSeverity(e.target.value)}
-          className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+          className="px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
         >
           <option value="">All Severities</option>
           <option value="CRITICAL">CRITICAL</option>
@@ -296,14 +296,14 @@ export function VulnerabilitiesPage() {
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+          className="px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
         >
           <option value="open">Open</option>
           <option value="resolved">Resolved</option>
           <option value="ignored">Ignored</option>
           <option value="all">All</option>
         </select>
-        <label className="flex items-center gap-2 text-xs text-slate-700 px-3 py-2 rounded-lg bg-white border border-slate-300">
+        <label className="flex items-center gap-2 text-xs text-slate-700 px-3 py-2 rounded-lg bg-surface border border-slate-300">
           <input
             type="checkbox"
             checked={fixableOnly}
@@ -321,7 +321,7 @@ export function VulnerabilitiesPage() {
         </label>
         <button
           onClick={() => load(false)}
-          className="px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
+          className="px-3.5 py-2 rounded-lg bg-surface hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
         >
           Apply
         </button>
@@ -344,7 +344,7 @@ export function VulnerabilitiesPage() {
             setSortDir(d);
           }}
           leading={
-            <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-700">
+            <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-surface border border-slate-300 text-slate-700">
               <input
                 type="checkbox"
                 checked={allOpenSelected}
@@ -356,11 +356,11 @@ export function VulnerabilitiesPage() {
           }
         />
         {loading ? (
-          <div className="p-6 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">Loading vulnerabilities...</div>
+          <div className="p-6 rounded-xl bg-surface border border-line text-center text-xs text-slate-500">Loading vulnerabilities...</div>
         ) : sortedVulns.length === 0 ? (
-          <div className="p-6 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">No matching CVEs found.</div>
+          <div className="p-6 rounded-xl bg-surface border border-line text-center text-xs text-slate-500">No matching CVEs found.</div>
         ) : (
-          <ul className="rounded-xl border border-slate-200 shadow-xs divide-y divide-slate-200 overflow-hidden">
+          <ul className="rounded-xl border border-line shadow-card divide-y divide-slate-200 overflow-hidden">
             {sortedVulns.map((v) => (
               <VulnCard
                 key={v.id}
@@ -373,7 +373,7 @@ export function VulnerabilitiesPage() {
                     {v.status !== 'open' && <StatusBadge status={v.status} />}
                     <button
                       onClick={() => toggleIgnore(v)}
-                      className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-[11px] text-slate-700"
+                      className="px-3 py-2 rounded-lg bg-surface border border-slate-300 text-[11px] text-slate-700"
                     >
                       {v.status === 'ignored' ? 'Reopen' : 'Ignore'}
                     </button>
@@ -381,13 +381,13 @@ export function VulnerabilitiesPage() {
                       <>
                         <button
                           onClick={() => handleRollingWave(v.cve_id)}
-                          className="px-3 py-2 rounded-lg bg-white border border-blue-300 text-[11px] font-medium text-blue-700"
+                          className="px-3 py-2 rounded-lg bg-surface border border-blue-300 text-[11px] font-medium text-blue-700"
                         >
                           Roll Fleet
                         </button>
                         <button
                           onClick={() => handleQuickRemediate(v)}
-                          className="px-3 py-2 rounded-lg bg-blue-600 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                          className="px-3 py-2 rounded-lg btn-primary text-[11px] font-semibold text-white inline-flex items-center gap-1"
                         >
                           <Wrench className="w-3 h-3" />
                           Fix with AI
@@ -402,7 +402,7 @@ export function VulnerabilitiesPage() {
         )}
       </div>
 
-      <div className="hidden md:block rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
+      <div className="hidden md:block rounded-xl bg-surface border border-line shadow-card overflow-x-auto">
         <table
           className="text-left text-xs table-fixed"
           style={{
@@ -418,7 +418,7 @@ export function VulnerabilitiesPage() {
             minWidth: '100%',
           }}
         >
-          <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+          <thead className="bg-slate-50 text-slate-600 border-b border-line">
             <tr>
               <th className="p-3" style={{ width: 40 }}>
                 <input
@@ -573,7 +573,7 @@ export function VulnerabilitiesPage() {
                           <span className="font-mono text-[11px] text-slate-600 truncate">{v.k8s_pod}</span>
                         )}
                         {(v.k8s_workloads?.length || 0) > 1 && (
-                          <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] shrink-0">
+                          <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-line text-[10px] shrink-0">
                             +{(v.k8s_workloads?.length || 1) - 1}
                           </span>
                         )}
@@ -594,7 +594,7 @@ export function VulnerabilitiesPage() {
                     ) : (
                       <span className="inline-flex items-center gap-2">
                         <span className="text-slate-600">{v.installed_version}</span>
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-sans bg-slate-100 text-slate-600 border border-slate-200">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-sans bg-slate-100 text-slate-600 border border-line">
                           No fix available
                         </span>
                       </span>
@@ -606,7 +606,7 @@ export function VulnerabilitiesPage() {
                   <td className="p-3 text-right whitespace-nowrap space-x-2">
                     <button
                       onClick={() => toggleIgnore(v)}
-                      className="px-2 py-1 rounded bg-white hover:bg-slate-100 border border-slate-300 text-[11px] text-slate-700"
+                      className="px-2 py-1 rounded bg-surface hover:bg-slate-100 border border-slate-300 text-[11px] text-slate-700"
                     >
                       {v.status === 'ignored' ? 'Reopen' : 'Ignore'}
                     </button>
@@ -615,13 +615,13 @@ export function VulnerabilitiesPage() {
                         <button
                           onClick={() => handleRollingWave(v.cve_id)}
                           title="Patch this CVE across all affected targets sequentially"
-                          className="px-2 py-1 rounded bg-white hover:bg-blue-50 border border-blue-300 text-[11px] font-medium text-blue-700"
+                          className="px-2 py-1 rounded bg-surface hover:bg-blue-50 border border-blue-300 text-[11px] font-medium text-blue-700"
                         >
                           Roll Fleet
                         </button>
                         <button
                           onClick={() => handleQuickRemediate(v)}
-                          className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                          className="px-2.5 py-1 rounded btn-primary text-[11px] font-semibold text-white inline-flex items-center gap-1"
                         >
                           <Wrench className="w-3 h-3" />
                           Fix with AI
@@ -638,8 +638,8 @@ export function VulnerabilitiesPage() {
 
       {/* Launch Scoped AI Remediation Modal */}
       {showRemediateModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 lg:bg-slate-900/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
-          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
+        <div className="fixed inset-0 z-50 bg-black/50 lg:bg-black/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
+          <div className="w-full max-w-lg bg-surface border border-line rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1 flex items-center gap-2">
               <Wrench className="w-5 h-5 text-blue-600" />
               Launch Filtered AI Remediation
@@ -650,7 +650,7 @@ export function VulnerabilitiesPage() {
                 : `Remediation scoped strictly to your active CVE filter (${scopedCveIds.length} CVE(s)).`}
             </p>
 
-            <div className="mb-4 p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-[11px] text-slate-700">
+            <div className="mb-4 p-3 rounded-lg bg-slate-50 border border-line space-y-2 text-[11px] text-slate-700">
               {activeFilterTags.length > 0 && selectedOpenVulns.length === 0 && (
                 <div className="flex flex-wrap items-center gap-1">
                   <span className="text-slate-500">Active filter:</span>
@@ -675,7 +675,7 @@ export function VulnerabilitiesPage() {
                   {scopedByTarget.map((t) => (
                     <span
                       key={t.targetId}
-                      className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-800"
+                      className="px-2 py-0.5 rounded bg-surface border border-line text-slate-800"
                     >
                       <strong>{t.targetName}</strong>: {t.cves.size} CVE(s)
                     </span>
@@ -694,7 +694,7 @@ export function VulnerabilitiesPage() {
                 <select
                   value={autonomyMode}
                   onChange={(e) => setAutonomyMode(e.target.value as AutonomyMode)}
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900"
+                  className="w-full px-3 py-2 rounded-lg bg-surface border border-slate-300 text-sm text-slate-900"
                 >
                   <option value="plan_approval">Approve Plan Only (default — auto-runs non-destructive steps)</option>
                   <option value="autonomous">Fully Autonomous (runs end-to-end without plan pause)</option>
@@ -702,7 +702,7 @@ export function VulnerabilitiesPage() {
                 </select>
               </div>
 
-              <label className="flex items-center gap-2.5 text-xs text-slate-700 p-3 rounded-lg bg-slate-50 border border-slate-200">
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 p-3 rounded-lg bg-slate-50 border border-line">
                 <input
                   type="checkbox"
                   checked={requireBackup}
@@ -720,7 +720,7 @@ export function VulnerabilitiesPage() {
                   value={instructions}
                   onChange={(e) => setInstructions(e.target.value)}
                   placeholder="e.g. Upgrade only affected packages without rebooting..."
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+                  className="w-full px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
                 />
               </div>
 
@@ -728,14 +728,14 @@ export function VulnerabilitiesPage() {
                 <button
                   type="button"
                   onClick={() => setShowRemediateModal(false)}
-                  className="px-4 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
+                  className="px-4 py-2 rounded-lg bg-surface hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={launching || scopedCveIds.length === 0}
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white"
+                  className="px-4 py-2 rounded-lg btn-primary disabled:opacity-50 text-xs font-semibold text-white"
                 >
                   {launching
                     ? 'Starting...'

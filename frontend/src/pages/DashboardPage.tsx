@@ -1,23 +1,78 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  Activity,
-  Bot,
-  DatabaseBackup,
-  HardDrive,
-  RefreshCw,
-  Server,
-  ShieldAlert,
-} from 'lucide-react';
+import { Plus, RefreshCw } from 'lucide-react';
 import { api } from '../api/client';
 import { StatusBadge } from '../components/Badges';
+import { ExposureBars, SeverityBar, SeverityLegend, SeverityTrendChart, SEVERITIES } from '../components/Charts';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
-import type { DashboardSummary } from '../types';
+import type { DashboardSummary, Target, TrendPoint } from '../types';
+
+const fmt = new Intl.NumberFormat();
+const RANGES = [7, 30, 90] as const;
+
+function relTime(iso: string) {
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' });
+  if (s < 60) return rtf.format(-Math.round(s), 'second');
+  if (s < 3600) return rtf.format(-Math.round(s / 60), 'minute');
+  if (s < 86400) return rtf.format(-Math.round(s / 3600), 'hour');
+  return rtf.format(-Math.round(s / 86400), 'day');
+}
+
+/** Plain section: a title row on a hairline, no card chrome. */
+function Section({ title, meta, action, children, className = '' }: {
+  title: string;
+  meta?: React.ReactNode;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={`bg-surface border border-line rounded-lg ${className}`}>
+      <header className="flex items-center justify-between gap-3 px-4 h-11 border-b border-line">
+        <h2 className="text-[13px] font-semibold text-slate-900 flex items-baseline gap-2 min-w-0">
+          {title}
+          {meta && <span className="text-xs font-normal text-slate-500 truncate">{meta}</span>}
+        </h2>
+        {action}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+/** One cell of the summary strip. */
+function Metric({ label, value, sub, to, tone, className = '' }: { label: string; value: React.ReactNode; sub?: React.ReactNode; to?: string; tone?: 'accent' | 'bad'; className?: string }) {
+  const body = (
+    <div className="px-4 py-3 h-full">
+      <div className="text-xs text-slate-500">{label}</div>
+      <div
+        className={`mt-1 font-mono text-2xl leading-tight font-medium ${
+          tone === 'accent' ? 'text-brand' : tone === 'bad' ? 'text-red-700' : 'text-slate-900'
+        }`}
+      >
+        {value}
+      </div>
+      {sub && <div className="mt-0.5 text-xs text-slate-500">{sub}</div>}
+    </div>
+  );
+  return to ? (
+    <Link to={to} className={`block bg-surface hover:bg-slate-50 transition-colors ${className}`}>
+      {body}
+    </Link>
+  ) : (
+    <div className={`bg-surface ${className}`}>{body}</div>
+  );
+}
 
 export function DashboardPage() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [targets, setTargets] = useState<Target[]>([]);
+  const [trend, setTrend] = useState<TrendPoint[]>([]);
+  const [range, setRange] = useState<(typeof RANGES)[number]>(30);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
 
   const load = async (silent = false) => {
     if (!silent) {
@@ -25,7 +80,11 @@ export function DashboardPage() {
       setError('');
     }
     try {
-      setSummary(await api.dashboard());
+      const [s, t, tr] = await Promise.all([api.dashboard(), api.listTargets(), api.dashboardTrend(range)]);
+      setSummary(s);
+      setTargets(t);
+      setTrend(tr);
+      setUpdatedAt(new Date());
       setError('');
     } catch (err: any) {
       if (!silent) setError(err.message);
@@ -35,200 +94,239 @@ export function DashboardPage() {
   };
 
   useEffect(() => {
-    load(false);
-  }, []);
+    load(!!summary);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [range]);
 
-  useAutoRefresh(() => load(true), 8000);
+  useAutoRefresh(() => load(true), 15000);
+
+  const exposure = useMemo(
+    () =>
+      targets
+        .map((t) => {
+          const open = Object.values(t.vuln_counts || {}).reduce((a, b) => a + b, 0);
+          const fixable = Object.values(t.fixable_vuln_counts || {}).reduce((a, b) => a + b, 0);
+          return { id: t.id, name: t.name, fixable, unfixed: Math.max(0, open - fixable) };
+        })
+        .sort((a, b) => b.fixable - a.fixable || b.fixable + b.unfixed - (a.fixable + a.unfixed)),
+    [targets]
+  );
+  const targetName = useMemo(() => Object.fromEntries(targets.map((t) => [t.id, t.name])), [targets]);
 
   if (loading && !summary) {
-    return <div className="text-slate-500 text-sm">Loading fleet dashboard...</div>;
+    return (
+      <div className="space-y-3" aria-busy>
+        <div className="h-7 w-48 rounded bg-slate-100 animate-pulse" />
+        <div className="h-20 rounded-lg bg-slate-100 animate-pulse" />
+        <div className="h-72 rounded-lg bg-slate-100 animate-pulse" />
+      </div>
+    );
   }
-
-  if (error) {
-    return <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>;
+  if (error && !summary) {
+    return (
+      <div className="px-4 py-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-sm flex items-center justify-between gap-3">
+        <span>{error}</span>
+        <button onClick={() => load(false)} className="px-3 py-1.5 rounded-md border border-red-300 text-xs font-medium">
+          Retry
+        </button>
+      </div>
+    );
   }
-
   if (!summary) return null;
 
-  const totalOpenCves = Object.values(summary.vulns_open).reduce((a, b) => a + b, 0);
-  const fixableMap = summary.vulns_fixable || {};
-  const totalFixableCves = Object.values(fixableMap).reduce((a, b) => a + b, 0);
+  const totalOpen = Object.values(summary.vulns_open).reduce((a, b) => a + b, 0);
+  const fixable = summary.vulns_fixable || {};
+  const totalFixable = Object.values(fixable).reduce((a, b) => a + b, 0);
+  const critHighFixable = (fixable.CRITICAL || 0) + (fixable.HIGH || 0);
   const fc = summary.vuln_finding_counts || {};
-  const cveCardTooltip = [
-    `Unique open CVEs across fleet: ${totalOpenCves.toLocaleString()} (${totalFixableCves.toLocaleString()} fixable, ${Math.max(0, totalOpenCves - totalFixableCves).toLocaleString()} unfixed)`,
-    fc.open_findings
-      ? `Total finding instances: ${fc.open_findings.toLocaleString()} (${(fc.fixable_findings || 0).toLocaleString()} fixable, ${(fc.unfixed_findings || 0).toLocaleString()} unfixed)`
-      : '',
-    fc.affected_items ? `Affected packages/images: ${fc.affected_items.toLocaleString()}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+
+  // Start the chart at the first day with scan data so a young installation still fills the plot.
+  const firstIdx = trend.findIndex((d) => d.targets > 0);
+  const shown = firstIdx < 0 ? [] : trend.slice(Math.min(firstIdx, Math.max(0, trend.length - 2)));
+  const last = shown[shown.length - 1];
+  const first = shown[0];
+  const sum = (d?: TrendPoint) => (d ? d.critical + d.high + d.medium + d.low : 0);
+  const delta = sum(last) - sum(first);
+  const since =
+    first && shown.length < range
+      ? `since ${new Date(`${first.date}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+      : `last ${range} days`;
 
   return (
     <div className="space-y-4">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Fleet Security Overview</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Monitor software inventory, CVEs, snapshots, and AI-assisted patch runs.
-          </p>
+        <div className="flex items-baseline gap-3 min-w-0">
+          <h1 className="text-xl font-semibold text-slate-900">Overview</h1>
+          {updatedAt && (
+            <span className="text-xs text-slate-500 font-mono">
+              {updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <button
             onClick={() => load(false)}
-            className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 flex items-center gap-1.5 border border-slate-300"
+            aria-label="Refresh"
+            className="h-8 w-8 rounded-md border border-line bg-surface text-slate-600 hover:text-slate-900 inline-flex items-center justify-center"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />
           </button>
-          <Link
-            to="/targets"
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
-          >
-            + Add System
+          <Link to="/targets" className="h-8 px-3 rounded-md btn-primary text-xs font-medium inline-flex items-center gap-1.5">
+            <Plus className="w-3.5 h-3.5" strokeWidth={2} />
+            Add system
           </Link>
         </div>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1.5">
-            <span>Managed Targets</span>
-            <Server className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-2xl font-bold text-slate-900">{summary.targets_total}</div>
-          <div className="text-xs text-slate-500 mt-1">
-            <span className="text-emerald-700 font-medium">{summary.targets_online} online</span> ·{' '}
-            <span className="text-red-600 font-medium">{summary.targets_offline} offline</span>
-          </div>
-        </div>
-
-        <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs" title={cveCardTooltip}>
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1.5">
-            <span>Unique Open CVEs</span>
-            <ShieldAlert className="w-4 h-4 text-rose-600" />
-          </div>
-          <div className="flex items-baseline gap-2">
-            <div className="text-2xl font-bold text-slate-900">{totalFixableCves}</div>
-            <span className="text-xs font-semibold text-emerald-700">fixable</span>
-            <span className="text-xs text-slate-400">/ {totalOpenCves} unique</span>
-          </div>
-          <div className="flex gap-2 mt-1 text-[11px] font-mono font-medium">
-            <span className="text-red-700">C:{fixableMap.CRITICAL || 0}</span>
-            <span className="text-orange-700">H:{fixableMap.HIGH || 0}</span>
-            <span className="text-amber-700">M:{fixableMap.MEDIUM || 0}</span>
-            <span className="text-slate-400">({Math.max(0, totalOpenCves - totalFixableCves)} unfixed)</span>
-          </div>
-        </div>
-
-        <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1.5">
-            <span>Inventoried Software</span>
-            <HardDrive className="w-4 h-4 text-sky-600" />
-          </div>
-          <div className="text-2xl font-bold text-slate-900">{summary.software_total}</div>
-          <div className="text-xs text-slate-500 mt-1">Packages, containers, Helm charts</div>
-        </div>
-
-        <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1.5">
-            <span>Active Jobs & Backups</span>
-            <Bot className="w-4 h-4 text-blue-600" />
-          </div>
-          <div className="text-2xl font-bold text-slate-900">{summary.active_jobs}</div>
-          <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
-            <DatabaseBackup className="w-3.5 h-3.5 text-teal-600" />
-            {summary.backups_total} backups recorded
-          </div>
-        </div>
+      {/* Summary strip */}
+      <div className="rounded-lg border border-line bg-line grid grid-cols-2 md:grid-cols-5 gap-px overflow-hidden">
+        <Metric
+          label="Fixable CVEs"
+          value={fmt.format(totalFixable)}
+          tone={totalFixable > 0 ? 'accent' : undefined}
+          sub={totalFixable === 0 ? 'nothing to patch' : `${fmt.format(critHighFixable)} critical or high`}
+          to="/vulnerabilities"
+          className="col-span-2 md:col-span-1"
+        />
+        <Metric label="Open CVEs" value={fmt.format(totalOpen)} sub="unique, incl. no fix yet" to="/vulnerabilities" />
+        <Metric
+          label="Systems"
+          value={
+            <>
+              {summary.targets_online}
+              <span className="text-slate-400">/{summary.targets_total}</span>
+            </>
+          }
+          tone={summary.targets_offline > 0 ? 'bad' : undefined}
+          sub={summary.targets_offline > 0 ? `${summary.targets_offline} offline` : 'all online'}
+          to="/targets"
+        />
+        <Metric label="AI jobs running" value={summary.active_jobs} to="/jobs" />
+        <Metric label="Backups" value={summary.backups_total} to="/backups" />
       </div>
 
-      {/* Recent AI Upgrade Jobs & Scans */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <Bot className="w-4 h-4 text-blue-600" />
-              Recent AI Upgrade Runs
-            </h2>
-            <Link to="/jobs" className="text-xs text-blue-600 hover:text-blue-700 font-medium">
-              View all →
-            </Link>
+      {/* Fixable breakdown, only when there is something to do */}
+      {totalFixable > 0 && (
+        <div className="bg-surface border border-line rounded-lg px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-xs text-slate-500">
+            <span>Fixable by severity</span>
+            {fc.fixable_findings ? <span className="font-mono">{fmt.format(fc.fixable_findings)} findings</span> : null}
           </div>
-          <div className="divide-y divide-slate-200">
+          <SeverityBar counts={fixable} />
+          <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs">
+            {SEVERITIES.map((s) => (
+              <span key={s.key} className="inline-flex items-center gap-1.5 text-slate-600">
+                <span className="w-2 h-2 rounded-sm" style={{ background: s.color }} />
+                {s.label}
+                <span className="font-mono text-slate-900">{fmt.format(fixable[s.key.toUpperCase()] || 0)}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Trend + exposure */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        <Section
+          className="xl:col-span-2"
+          title="Open findings"
+          meta={
+            first && last && shown.length > 1 ? (
+              <>
+                <span className={delta > 0 ? 'text-red-700' : delta < 0 ? 'text-brand' : ''}>
+                  {delta === 0 ? '±0' : `${delta > 0 ? '+' : '−'}${fmt.format(Math.abs(delta))}`}
+                </span>{' '}
+                {since}
+              </>
+            ) : null
+          }
+          action={
+            <div role="radiogroup" aria-label="Time range" className="inline-flex text-xs font-mono">
+              {RANGES.map((r) => (
+                <button
+                  key={r}
+                  role="radio"
+                  aria-checked={range === r}
+                  onClick={() => setRange(r)}
+                  className={`px-2 py-1 rounded transition-colors ${
+                    range === r ? 'text-slate-900 bg-slate-100' : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  {r}d
+                </button>
+              ))}
+            </div>
+          }
+        >
+          <div className="px-4 pt-3 pb-3">
+            <SeverityLegend className="mb-2" />
+            {shown.length > 0 ? (
+              <SeverityTrendChart data={shown} />
+            ) : (
+              <div className="h-60 flex items-center justify-center text-xs text-slate-500">No completed scans in this range.</div>
+            )}
+          </div>
+        </Section>
+
+        <Section title="By system" action={<Link to="/targets" className="text-xs text-slate-500 hover:text-slate-900">All</Link>}>
+          <div className="px-4 py-3">
+            {exposure.length ? <ExposureBars rows={exposure} /> : <div className="text-xs text-slate-500">No systems yet.</div>}
+          </div>
+        </Section>
+      </div>
+
+      {/* Activity */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Section title="AI runs" action={<Link to="/jobs" className="text-xs text-slate-500 hover:text-slate-900">All runs</Link>}>
+          <ul className="divide-y divide-line">
             {summary.recent_jobs.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500">
-                No AI upgrade runs yet. Select a target and scan CVEs to launch your first upgrade.
-              </div>
+              <li className="px-4 py-6 text-xs text-slate-500">No runs yet. Scan a system, then remediate from its CVE list.</li>
             ) : (
               summary.recent_jobs.map((job) => (
-                <Link
-                  key={job.id}
-                  to={`/jobs/${job.id}`}
-                  className="block px-5 py-3.5 hover:bg-slate-50 transition-colors"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-medium text-sm text-slate-900 truncate">
-                      {job.target_name || job.target_id.slice(0, 8)}
-                    </div>
-                    <StatusBadge status={job.status} />
-                  </div>
-                  <div className="flex items-center justify-between mt-1 text-xs text-slate-500">
-                    <span>
-                      Mode: <span className="text-slate-700 font-medium">{job.autonomy_mode}</span> ·{' '}
-                      {job.selected_cves_json.length || 'All'} CVE(s)
+                <li key={job.id}>
+                  <Link to={`/jobs/${job.id}`} className="flex items-center gap-3 px-4 py-2.5 hover:bg-slate-50 transition-colors">
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13px] text-slate-900 truncate">{job.target_name || job.target_id.slice(0, 8)}</span>
+                      <span className="block text-xs text-slate-500 truncate">
+                        {job.selected_cves_json.length || 'all'} CVEs · {job.autonomy_mode.replace(/_/g, ' ')}
+                      </span>
                     </span>
-                    <span>{new Date(job.started_at).toLocaleString()}</span>
-                  </div>
-                </Link>
+                    <StatusBadge status={job.status} />
+                    <span className="w-16 text-right text-xs text-slate-500 font-mono shrink-0">{relTime(job.started_at)}</span>
+                  </Link>
+                </li>
               ))
             )}
-          </div>
-        </div>
+          </ul>
+        </Section>
 
-        <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <Activity className="w-4 h-4 text-emerald-600" />
-              Recent CVE Scans
-            </h2>
-            <Link to="/vulnerabilities" className="text-xs text-blue-600 hover:text-blue-700 font-medium">
-              CVE Explorer →
-            </Link>
-          </div>
-          <div className="divide-y divide-slate-200">
+        <Section title="Latest scans" action={<Link to="/vulnerabilities" className="text-xs text-slate-500 hover:text-slate-900">CVE Explorer</Link>}>
+          <ul className="divide-y divide-line">
             {summary.recent_scans.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500">
-                No scans executed yet.
-              </div>
+              <li className="px-4 py-6 text-xs text-slate-500">No scans yet.</li>
             ) : (
-              summary.recent_scans.map((scan) => (
-                <Link
-                  key={scan.id}
-                  to={`/targets/${scan.target_id}`}
-                  className="block px-5 py-3.5 hover:bg-slate-50 transition-colors"
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="text-xs font-mono text-slate-700">
-                      Engines: {scan.scanner_engines_json.join(', ') || 'osv'}
-                    </div>
-                    <StatusBadge status={scan.status} />
-                  </div>
-                  <div className="flex items-center justify-between mt-1.5 text-xs">
-                    <div className="flex gap-2.5 font-mono font-medium">
-                      <span className="text-red-700">C:{scan.critical_count}</span>
-                      <span className="text-orange-700">H:{scan.high_count}</span>
-                      <span className="text-amber-700">M:{scan.medium_count}</span>
-                      <span className="text-sky-700">L:{scan.low_count}</span>
-                    </div>
-                    <span className="text-slate-500">{new Date(scan.started_at).toLocaleString()}</span>
-                  </div>
-                </Link>
-              ))
+              summary.recent_scans.map((scan) => {
+                const total = scan.critical_count + scan.high_count + scan.medium_count + scan.low_count;
+                return (
+                  <li key={scan.id}>
+                    <Link to={`/targets/${scan.target_id}`} className="flex items-center gap-3 px-4 py-2.5 hover:bg-slate-50 transition-colors">
+                      <span className="w-24 shrink-0 text-[13px] text-slate-900 truncate">
+                        {targetName[scan.target_id] || scan.target_id.slice(0, 8)}
+                      </span>
+                      <SeverityBar
+                        className="flex-1 !h-1.5"
+                        counts={{ CRITICAL: scan.critical_count, HIGH: scan.high_count, MEDIUM: scan.medium_count, LOW: scan.low_count }}
+                      />
+                      <span className="w-14 text-right font-mono text-xs text-slate-700 shrink-0">{fmt.format(total)}</span>
+                      <span className="w-16 text-right text-xs text-slate-500 font-mono shrink-0">{relTime(scan.started_at)}</span>
+                    </Link>
+                  </li>
+                );
+              })
             )}
-          </div>
-        </div>
+          </ul>
+        </Section>
       </div>
     </div>
   );

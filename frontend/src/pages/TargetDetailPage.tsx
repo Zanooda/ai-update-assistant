@@ -480,7 +480,7 @@ export function TargetDetailPage() {
               className={`text-xs px-2.5 py-1 rounded-full border font-medium transition-colors ${
                 target.auto_remediate_policy_json?.enabled
                   ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
-                  : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-line'
               }`}
               title="Configure automatic CVE remediation policy for this target"
             >
@@ -499,7 +499,7 @@ export function TargetDetailPage() {
           <button
             onClick={runInventory}
             disabled={busy !== ''}
-            className="px-3 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300 flex items-center justify-center gap-1.5 min-h-11 sm:min-h-0"
+            className="px-3 py-2 rounded-lg bg-surface hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300 flex items-center justify-center gap-1.5 min-h-11 sm:min-h-0"
           >
             <PackageSearch className="w-3.5 h-3.5" />
             {busy === 'inventory' ? 'Collecting...' : 'Collect Inventory'}
@@ -507,7 +507,7 @@ export function TargetDetailPage() {
           <button
             onClick={runScan}
             disabled={busy !== ''}
-            className="px-3 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300 flex items-center justify-center gap-1.5 min-h-11 sm:min-h-0"
+            className="px-3 py-2 rounded-lg bg-surface hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300 flex items-center justify-center gap-1.5 min-h-11 sm:min-h-0"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
             {busy === 'scan' ? 'Scanning...' : 'Scan CVEs'}
@@ -522,7 +522,7 @@ export function TargetDetailPage() {
           </button>
           <button
             onClick={() => openUpgradeModal()}
-            className="col-span-2 sm:col-span-1 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center justify-center gap-1.5 min-h-11 sm:min-h-0"
+            className="col-span-2 sm:col-span-1 px-3.5 py-2 rounded-lg btn-primary text-xs font-semibold text-white flex items-center justify-center gap-1.5 min-h-11 sm:min-h-0"
           >
             <Wrench className="w-3.5 h-3.5" />
             AI Remediate (
@@ -570,7 +570,7 @@ export function TargetDetailPage() {
       )}
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-slate-200 overflow-x-auto scrollbar-none -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap">
+      <div className="flex gap-1 border-b border-line overflow-x-auto scrollbar-none -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap">
         {[
           { id: 'cves', label: `Open CVEs (${vulns.length})` },
           { id: 'software', label: `Software Inventory (${software.length})` },
@@ -596,7 +596,7 @@ export function TargetDetailPage() {
       {tab === 'cves' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 text-xs">
+            <div className="inline-flex rounded-lg bg-surface border border-line p-0.5 text-xs">
               <button
                 onClick={() => setCveFixableOnly(true)}
                 className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
@@ -611,7 +611,7 @@ export function TargetDetailPage() {
                 onClick={() => setCveFixableOnly(false)}
                 className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
                   !cveFixableOnly
-                    ? 'bg-slate-900 text-white border border-slate-900'
+                    ? 'bg-ink text-white border border-ink'
                     : 'text-slate-600 hover:text-slate-900 border border-transparent'
                 }`}
               >
@@ -629,7 +629,7 @@ export function TargetDetailPage() {
             <select
               value={cveSeverity}
               onChange={(e) => setCveSeverity(e.target.value)}
-              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+              className="px-3 py-1.5 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
             >
               <option value="">All Severities</option>
               <option value="CRITICAL">CRITICAL</option>
@@ -643,11 +643,11 @@ export function TargetDetailPage() {
               onChange={(e) => setCveSearch(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && loadVulns(cveFixableOnly, cveKevOnly, cveSeverity, cveSearch)}
               placeholder={showK8sCveCol ? 'Search CVE, package, namespace, or pod...' : 'Search CVE or package...'}
-              className="order-first sm:order-none w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-sm px-3 py-2 sm:py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+              className="order-first sm:order-none w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-sm px-3 py-2 sm:py-1.5 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
             />
             <button
               onClick={() => loadVulns(cveFixableOnly, cveKevOnly, cveSeverity, cveSearch)}
-              className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
+              className="px-3 py-1.5 rounded-lg bg-surface hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
             >
               Filter
             </button>
@@ -670,7 +670,7 @@ export function TargetDetailPage() {
                 setCveSortDir(d);
               }}
               leading={
-                <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-700">
+                <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-surface border border-slate-300 text-slate-700">
                   <input
                     type="checkbox"
                     checked={allFilteredSelected}
@@ -682,13 +682,13 @@ export function TargetDetailPage() {
               }
             />
             {sortedVulns.length === 0 ? (
-              <div className="p-6 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+              <div className="p-6 rounded-xl bg-surface border border-line text-center text-xs text-slate-500">
                 {cveFixableOnly
                   ? 'No fixable CVEs found. Switch to "All (incl. unfixed)" to view advisories without a patch yet.'
                   : 'No open CVEs found. Run Collect Inventory followed by Scan CVEs.'}
               </div>
             ) : (
-              <ul className="rounded-xl border border-slate-200 shadow-xs divide-y divide-slate-200 overflow-hidden">
+              <ul className="rounded-xl border border-line shadow-card divide-y divide-slate-200 overflow-hidden">
                 {sortedVulns.map((v) => (
                   <VulnCard key={v.id} v={v} selected={selectedCves.has(v.cve_id)} onToggle={() => toggleCve(v.cve_id)} />
                 ))}
@@ -696,7 +696,7 @@ export function TargetDetailPage() {
             )}
           </div>
 
-          <div className="hidden md:block rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
+          <div className="hidden md:block rounded-xl bg-surface border border-line shadow-card overflow-x-auto">
             <table
               className="text-left text-xs table-fixed"
               style={{
@@ -712,7 +712,7 @@ export function TargetDetailPage() {
                 minWidth: '100%',
               }}
             >
-              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+              <thead className="bg-slate-50 text-slate-600 border-b border-line">
                 <tr>
                   <th className="p-3" style={{ width: 40 }}>
                     <input
@@ -860,7 +860,7 @@ export function TargetDetailPage() {
                                   <span className="font-mono text-slate-800 truncate">{v.k8s_pod}</span>
                                 )}
                                 {k8sList.length > 1 && (
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-sans shrink-0">
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-line text-[10px] font-sans shrink-0">
                                     +{k8sList.length - 1}
                                   </span>
                                 )}
@@ -886,7 +886,7 @@ export function TargetDetailPage() {
                           ) : (
                             <span className="inline-flex items-center gap-2">
                               <span className="text-slate-600">{v.installed_version}</span>
-                              <span className="px-1.5 py-0.5 rounded text-[10px] font-sans bg-slate-100 text-slate-600 border border-slate-200">
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-sans bg-slate-100 text-slate-600 border border-line">
                                 No fix available
                               </span>
                             </span>
@@ -913,11 +913,11 @@ export function TargetDetailPage() {
               value={swSearch}
               onChange={(e) => setSwSearch(e.target.value)}
               placeholder="Filter packages, containers, Helm charts, lockfiles..."
-              className="w-full max-w-md px-3.5 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+              className="w-full max-w-md px-3.5 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
             />
             {obsoleteCount > 0 && (
               <>
-                <label className="flex items-center gap-2 text-xs text-slate-700 px-3 py-2 rounded-lg bg-white border border-slate-300">
+                <label className="flex items-center gap-2 text-xs text-slate-700 px-3 py-2 rounded-lg bg-surface border border-slate-300">
                   <input
                     type="checkbox"
                     checked={swObsoleteOnly}
@@ -937,7 +937,7 @@ export function TargetDetailPage() {
               </>
             )}
           </div>
-          <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
+          <div className="rounded-xl bg-surface border border-line shadow-card overflow-x-auto">
             <table
               className="text-left text-xs table-fixed"
               style={{
@@ -945,7 +945,7 @@ export function TargetDetailPage() {
                 minWidth: '100%',
               }}
             >
-              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+              <thead className="bg-slate-50 text-slate-600 border-b border-line">
                 <tr>
                   <ResizableTh
                     width={swColW.name}
@@ -1009,7 +1009,7 @@ export function TargetDetailPage() {
                             )}
                             {swPodLabel && <span className="text-slate-600 truncate">{swPodLabel}</span>}
                             {swPods.length > 1 && (
-                              <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 font-sans shrink-0">
+                              <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-line font-sans shrink-0">
                                 +{swPods.length - 1}
                               </span>
                             )}
@@ -1031,19 +1031,19 @@ export function TargetDetailPage() {
 
       {tab === 'probes' && (
         <div className="space-y-4">
-          <form onSubmit={handleAddProbe} className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs space-y-3">
+          <form onSubmit={handleAddProbe} className="p-4 rounded-xl bg-surface border border-line shadow-card space-y-3">
             <div className="text-xs font-semibold text-slate-900">Add Custom Post-Upgrade Health Probe</div>
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
               <input
                 value={probeName}
                 onChange={(e) => setProbeName(e.target.value)}
                 placeholder="Probe name (e.g. Web Homepage)"
-                className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+                className="px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
               />
               <select
                 value={probeType}
                 onChange={(e) => setProbeType(e.target.value as 'http' | 'command')}
-                className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+                className="px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
               >
                 <option value="http">HTTP Endpoint Check</option>
                 <option value="command">Shell Command Check (exit 0)</option>
@@ -1055,18 +1055,18 @@ export function TargetDetailPage() {
                     value={probeUrl}
                     onChange={(e) => setProbeUrl(e.target.value)}
                     placeholder="https://my-app.local/health"
-                    className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+                    className="px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs font-mono text-slate-900"
                   />
                   <div className="flex gap-2">
                     <input
                       value={probeExpectedStatus}
                       onChange={(e) => setProbeExpectedStatus(e.target.value)}
                       placeholder="200"
-                      className="w-20 px-2.5 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+                      className="w-20 px-2.5 py-2 rounded-lg bg-surface border border-slate-300 text-xs font-mono text-slate-900"
                     />
                     <button
                       type="submit"
-                      className="flex-1 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
+                      className="flex-1 px-3 py-2 rounded-lg btn-primary text-xs font-semibold text-white"
                     >
                       Add
                     </button>
@@ -1079,11 +1079,11 @@ export function TargetDetailPage() {
                     value={probeCommand}
                     onChange={(e) => setProbeCommand(e.target.value)}
                     placeholder="nginx -t && curl -sf http://127.0.0.1/"
-                    className="sm:col-span-2 px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+                    className="sm:col-span-2 px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs font-mono text-slate-900"
                   />
                   <button
                     type="submit"
-                    className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
+                    className="px-3 py-2 rounded-lg btn-primary text-xs font-semibold text-white"
                   >
                     Add Probe
                   </button>
@@ -1094,12 +1094,12 @@ export function TargetDetailPage() {
 
           <div className="space-y-2">
             {(target.health_probes_json || []).length === 0 ? (
-              <div className="p-8 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+              <div className="p-8 rounded-xl bg-surface border border-line text-center text-xs text-slate-500">
                 No custom probes configured yet. Add an HTTP or command probe to automatically validate application health after upgrades.
               </div>
             ) : (
               (target.health_probes_json || []).map((p, idx) => (
-                <div key={idx} className="p-3.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-3 text-xs">
+                <div key={idx} className="p-3.5 rounded-xl bg-surface border border-line flex items-center justify-between gap-3 text-xs">
                   <div>
                     <div className="font-semibold text-slate-900">{p.name}</div>
                     <div className="font-mono text-slate-600 mt-0.5">
@@ -1108,7 +1108,7 @@ export function TargetDetailPage() {
                   </div>
                   <button
                     onClick={() => handleDeleteProbe(idx)}
-                    className="px-2.5 py-1 rounded bg-white hover:bg-red-50 text-red-600 border border-slate-200"
+                    className="px-2.5 py-1 rounded bg-surface hover:bg-red-50 text-red-600 border border-line"
                   >
                     Remove
                   </button>
@@ -1122,12 +1122,12 @@ export function TargetDetailPage() {
       {tab === 'backups' && (
         <div className="space-y-3">
           {backups.length === 0 ? (
-            <div className="p-8 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+            <div className="p-8 rounded-xl bg-surface border border-line text-center text-xs text-slate-500">
               No snapshots or backups recorded for this target yet.
             </div>
           ) : (
             backups.map((b) => (
-              <div key={b.id} className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs flex flex-wrap items-start justify-between gap-4">
+              <div key={b.id} className="p-4 rounded-xl bg-surface border border-line shadow-card flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-xs font-semibold text-teal-800">{b.provider}</span>
@@ -1136,7 +1136,7 @@ export function TargetDetailPage() {
                   </div>
                   <div className="text-xs font-mono text-slate-800">Ref: {b.snapshot_ref}</div>
                   {b.rollback_instructions && (
-                    <pre className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 p-2 rounded mt-1 whitespace-pre-wrap">
+                    <pre className="text-[11px] text-slate-700 bg-slate-50 border border-line p-2 rounded mt-1 whitespace-pre-wrap">
                       {b.rollback_instructions}
                     </pre>
                   )}
@@ -1157,7 +1157,7 @@ export function TargetDetailPage() {
                     onClick={() => handleDeleteBackup(b)}
                     disabled={busy !== ''}
                     title="Delete snapshot/backup and remove from list"
-                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-red-50 text-xs font-medium text-red-700 border border-red-200 flex items-center gap-1.5 disabled:opacity-50"
+                    className="px-3 py-1.5 rounded-lg bg-surface hover:bg-red-50 text-xs font-medium text-red-700 border border-red-200 flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     {busy === `delete-backup:${b.id}` ? 'Deleting...' : 'Delete'}
@@ -1214,7 +1214,7 @@ export function TargetDetailPage() {
           )}
 
           {jobs.length === 0 ? (
-            <div className="p-8 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+            <div className="p-8 rounded-xl bg-surface border border-line text-center text-xs text-slate-500">
               No AI upgrade jobs run on this target yet.
             </div>
           ) : (
@@ -1223,7 +1223,7 @@ export function TargetDetailPage() {
               return (
                 <div
                   key={j.id}
-                  className="p-4 rounded-xl bg-white border border-slate-200 hover:border-blue-400 transition-colors"
+                  className="p-4 rounded-xl bg-surface border border-line hover:border-blue-400 transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <Link
@@ -1290,7 +1290,7 @@ export function TargetDetailPage() {
                 type="button"
                 onClick={() => setJobsPage((p) => Math.max(1, p - 1))}
                 disabled={jobsPage <= 1}
-                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 border border-slate-300 flex items-center gap-1 disabled:opacity-40"
+                className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-slate-50 text-xs font-medium text-slate-700 border border-slate-300 flex items-center gap-1 disabled:opacity-40"
               >
                 <ChevronLeft className="w-3.5 h-3.5" /> Previous
               </button>
@@ -1301,7 +1301,7 @@ export function TargetDetailPage() {
                 type="button"
                 onClick={() => setJobsPage((p) => Math.min(Math.ceil(jobsTotal / jobsPageSize), p + 1))}
                 disabled={jobsPage >= Math.ceil(jobsTotal / jobsPageSize)}
-                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 border border-slate-300 flex items-center gap-1 disabled:opacity-40"
+                className="px-2.5 py-1.5 rounded-lg bg-surface hover:bg-slate-50 text-xs font-medium text-slate-700 border border-slate-300 flex items-center gap-1 disabled:opacity-40"
               >
                 Next <ChevronRight className="w-3.5 h-3.5" />
               </button>
@@ -1312,8 +1312,8 @@ export function TargetDetailPage() {
 
       {/* Launch AI Upgrade Modal */}
       {showUpgradeModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 lg:bg-slate-900/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
-          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
+        <div className="fixed inset-0 z-50 bg-black/50 lg:bg-black/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
+          <div className="w-full max-w-lg bg-surface border border-line rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1 flex items-center gap-2">
               <Wrench className="w-5 h-5 text-blue-600" />
               {upgradeScope === 'obsolete' ? 'Clean Up Obsolete Packages with AI' : 'Launch AI Upgrade & Remediation'}
@@ -1321,7 +1321,7 @@ export function TargetDetailPage() {
             <p className="text-xs text-slate-500 mb-3">
               Target: <span className="text-slate-900 font-semibold">{target.name}</span>
             </p>
-            <div className="mb-4 p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+            <div className="mb-4 p-3 rounded-lg bg-slate-50 border border-line space-y-2">
               <div className="text-xs font-semibold text-slate-800">
                 {upgradeScope === 'obsolete' ? 'Cleanup Scope' : 'Remediation Scope'}
               </div>
@@ -1333,7 +1333,7 @@ export function TargetDetailPage() {
                     className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
                       upgradeScope === 'obsolete'
                         ? 'bg-amber-600 text-white border-amber-600'
-                        : 'bg-white text-amber-800 border-amber-300 hover:bg-amber-50'
+                        : 'bg-surface text-amber-800 border-amber-300 hover:bg-amber-50'
                     }`}
                   >
                     Obsolete Packages Only ({obsoleteCount})
@@ -1345,8 +1345,8 @@ export function TargetDetailPage() {
                     onClick={() => setUpgradeScope('selected')}
                     className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
                       upgradeScope === 'selected'
-                        ? 'bg-blue-600 text-white border-blue-600'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        ? 'btn-primary text-white border-blue-600'
+                        : 'bg-surface text-slate-700 border-slate-300 hover:bg-slate-100'
                     }`}
                   >
                     Selected CVEs ({selectedCves.size})
@@ -1358,8 +1358,8 @@ export function TargetDetailPage() {
                     onClick={() => setUpgradeScope('filtered')}
                     className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
                       upgradeScope === 'filtered'
-                        ? 'bg-blue-600 text-white border-blue-600'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        ? 'btn-primary text-white border-blue-600'
+                        : 'bg-surface text-slate-700 border-slate-300 hover:bg-slate-100'
                     }`}
                   >
                     Filtered CVEs ({filteredCveIds.length})
@@ -1370,8 +1370,8 @@ export function TargetDetailPage() {
                   onClick={() => setUpgradeScope('all')}
                   className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
                     upgradeScope === 'all'
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      ? 'bg-ink text-white border-ink'
+                      : 'bg-surface text-slate-700 border-slate-300 hover:bg-slate-100'
                   }`}
                 >
                   All open CVEs / Custom
@@ -1437,7 +1437,7 @@ export function TargetDetailPage() {
                 <select
                   value={autonomyMode}
                   onChange={(e) => setAutonomyMode(e.target.value as AutonomyMode)}
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900"
+                  className="w-full px-3 py-2 rounded-lg bg-surface border border-slate-300 text-sm text-slate-900"
                 >
                   <option value="plan_approval">Approve Plan Only (default — auto-runs non-destructive steps)</option>
                   <option value="autonomous">Fully Autonomous (runs end-to-end without plan pause)</option>
@@ -1445,7 +1445,7 @@ export function TargetDetailPage() {
                 </select>
               </div>
 
-              <label className="flex items-center gap-2.5 text-xs text-slate-700 p-3 rounded-lg bg-slate-50 border border-slate-200">
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 p-3 rounded-lg bg-slate-50 border border-line">
                 <input
                   type="checkbox"
                   checked={requireBackup}
@@ -1463,7 +1463,7 @@ export function TargetDetailPage() {
                   value={instructions}
                   onChange={(e) => setInstructions(e.target.value)}
                   placeholder="e.g. Avoid rebooting kernel during business hours; upgrade nginx Helm release with zero downtime..."
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+                  className="w-full px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
                 />
               </div>
 
@@ -1471,14 +1471,14 @@ export function TargetDetailPage() {
                 <button
                   type="button"
                   onClick={() => setShowUpgradeModal(false)}
-                  className="px-4 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
+                  className="px-4 py-2 rounded-lg bg-surface hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={busy === 'launch' || (upgradeScope === 'filtered' && filteredCveIds.length === 0)}
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white"
+                  className="px-4 py-2 rounded-lg btn-primary disabled:opacity-50 text-xs font-semibold text-white"
                 >
                   {busy === 'launch' ? 'Starting...' : 'Start AI Upgrade'}
                 </button>
@@ -1490,8 +1490,8 @@ export function TargetDetailPage() {
 
       {/* Auto-Remediation Policy Modal */}
       {showPolicyModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 lg:bg-slate-900/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
-          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
+        <div className="fixed inset-0 z-50 bg-black/50 lg:bg-black/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
+          <div className="w-full max-w-lg bg-surface border border-line rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1">
               Auto-Remediation Policy — {target.name}
             </h2>
@@ -1521,7 +1521,7 @@ export function TargetDetailPage() {
                     <select
                       value={polMode}
                       onChange={(e) => setPolMode(e.target.value as AutonomyMode)}
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900"
+                      className="w-full px-3 py-2 rounded-lg bg-surface border border-slate-300 text-sm text-slate-900"
                     >
                       <option value="plan_approval">Approve Plan First (notifies via Web &amp; Telegram)</option>
                       <option value="autonomous">Fully Auto-Approved (runs end-to-end automatically)</option>
@@ -1534,7 +1534,7 @@ export function TargetDetailPage() {
                     <select
                       value={polMinSev}
                       onChange={(e) => setPolMinSev(e.target.value as AutoRemediateSeverity)}
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900"
+                      className="w-full px-3 py-2 rounded-lg bg-surface border border-slate-300 text-sm text-slate-900"
                     >
                       <option value="CRITICAL">CRITICAL only</option>
                       <option value="HIGH">HIGH &amp; CRITICAL</option>
@@ -1572,7 +1572,7 @@ export function TargetDetailPage() {
                       value={polInstructions}
                       onChange={(e) => setPolInstructions(e.target.value)}
                       placeholder="e.g. Avoid rebooting during business hours; preserve existing config files."
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+                      className="w-full px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
                     />
                   </div>
                 </div>
@@ -1582,14 +1582,14 @@ export function TargetDetailPage() {
                 <button
                   type="button"
                   onClick={() => setShowPolicyModal(false)}
-                  className="px-4 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
+                  className="px-4 py-2 rounded-lg bg-surface hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={busy === 'policy'}
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white"
+                  className="px-4 py-2 rounded-lg btn-primary disabled:opacity-50 text-xs font-semibold text-white"
                 >
                   {busy === 'policy' ? 'Saving...' : 'Save Policy'}
                 </button>

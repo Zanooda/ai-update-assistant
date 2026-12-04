@@ -28,7 +28,7 @@ export function MobileSortBar({
           const [k, d] = e.target.value.split(':');
           onChange((k || null) as VulnSortKey | null, (d as SortDir) || 'asc');
         }}
-        className="ml-auto min-w-0 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900"
+        className="ml-auto min-w-0 px-3 py-2 rounded-lg bg-surface border border-slate-300 text-slate-900"
       >
         <option value="">Default order</option>
         {options.flatMap((o) => [
@@ -54,7 +54,7 @@ function FixStatus({ v }: { v: Vulnerability }) {
   ) : (
     <span className="inline-flex flex-wrap items-center gap-2">
       <span className="font-mono text-slate-600 break-all">{v.installed_version}</span>
-      <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-600 border border-slate-200">
+      <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-600 border border-line">
         No fix available
       </span>
     </span>
@@ -77,7 +77,7 @@ export function VulnCard({
   const href = v.references_json[0] || `https://osv.dev/vulnerability/${v.cve_id}`;
   const extra = (v.k8s_workloads?.length || 0) - 1;
   return (
-    <li className={`p-3.5 text-xs transition-colors ${selected ? 'bg-blue-50/60' : 'bg-white'}`}>
+    <li className={`p-3.5 text-xs transition-colors ${selected ? 'bg-blue-50/60' : 'bg-surface'}`}>
       <div className="flex items-start gap-3">
         {onToggle && (
           <label className="-m-2 p-2 shrink-0 cursor-pointer">
@@ -124,7 +124,7 @@ export function VulnCard({
               )}
               {v.k8s_pod && <span className="font-mono text-slate-700 break-all">{v.k8s_pod}</span>}
               {extra > 0 && (
-                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px]">
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-line text-[10px]">
                   +{extra}
                 </span>
               )}

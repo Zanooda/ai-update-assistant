@@ -92,12 +92,18 @@ async def get_dashboard(
         item.target_name = tname
         recent_jobs.append(item)
 
-    recent_scans = [
-        ScanRunResponse.model_validate(s)
-        for s in (
-            await db.execute(select(ScanRun).order_by(ScanRun.started_at.desc()).limit(8))
-        ).scalars().all()
-    ]
+    # Latest scan per target (newest first), so every system appears once.
+    recent_scans: list[ScanRunResponse] = []
+    seen_targets: set[str] = set()
+    for s in (
+        await db.execute(select(ScanRun).order_by(ScanRun.started_at.desc()).limit(500))
+    ).scalars().all():
+        if s.target_id in seen_targets:
+            continue
+        seen_targets.add(s.target_id)
+        recent_scans.append(ScanRunResponse.model_validate(s))
+        if len(recent_scans) == 8:
+            break
 
     return DashboardSummaryResponse(
         targets_total=int(targets_total),
@@ -112,6 +118,55 @@ async def get_dashboard(
         recent_jobs=recent_jobs,
         recent_scans=recent_scans,
     )
+
+
+@router.get("/dashboard/trend")
+async def get_dashboard_trend(
+    days: int = 30,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict]:
+    """Daily open findings by severity across the fleet.
+
+    For each day the latest completed scan of every target up to the end of that day is used
+    (carried forward on days without a scan), and the counts are summed over all targets.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    days = max(2, min(int(days), 180))
+    today = datetime.now(timezone.utc).date()
+    start = today - timedelta(days=days - 1)
+    runs = (
+        await db.execute(
+            select(ScanRun).where(ScanRun.status == "completed").order_by(ScanRun.started_at.asc())
+        )
+    ).scalars().all()
+
+    def _day(r: ScanRun):
+        ts = r.finished_at or r.started_at
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return ts.date()
+
+    latest: dict[str, ScanRun] = {}
+    idx = 0
+    out: list[dict] = []
+    for n in range(days):
+        day = start + timedelta(days=n)
+        while idx < len(runs) and _day(runs[idx]) <= day:
+            latest[runs[idx].target_id] = runs[idx]
+            idx += 1
+        out.append(
+            {
+                "date": day.isoformat(),
+                "critical": sum(r.critical_count for r in latest.values()),
+                "high": sum(r.high_count for r in latest.values()),
+                "medium": sum(r.medium_count for r in latest.values()),
+                "low": sum(r.low_count for r in latest.values()),
+                "targets": len(latest),
+            }
+        )
+    return out
 
 
 @router.get("/settings", response_model=AppSettingsResponse)

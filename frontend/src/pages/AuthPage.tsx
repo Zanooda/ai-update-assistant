@@ -32,11 +32,11 @@ export function AuthPage({ needsSetup, onAuthenticated }: AuthPageProps) {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 shadow-sm">
+    <div className="min-h-dvh bg-canvas flex items-center justify-center p-4">
+      <div className="animate-rise w-full max-w-md bg-surface border border-line rounded-lg p-8">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-11 h-11 rounded-xl bg-slate-900 flex items-center justify-center">
-            <Activity className="w-6 h-6 text-white" />
+          <div className="w-9 h-9 rounded-md btn-primary flex items-center justify-center">
+            <Activity className="w-5 h-5" strokeWidth={2.25} />
           </div>
           <div>
             <h1 className="text-xl font-bold text-slate-900">Update Assistant</h1>
@@ -64,7 +64,7 @@ export function AuthPage({ needsSetup, onAuthenticated }: AuthPageProps) {
               onChange={(e) => setUsername(e.target.value)}
               required
               minLength={3}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-surface border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
             />
           </div>
           <div>
@@ -76,7 +76,7 @@ export function AuthPage({ needsSetup, onAuthenticated }: AuthPageProps) {
               required
               minLength={needsSetup ? 8 : 1}
               placeholder={needsSetup ? 'At least 8 characters' : '••••••••'}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-surface border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
             />
           </div>
 
@@ -89,7 +89,7 @@ export function AuthPage({ needsSetup, onAuthenticated }: AuthPageProps) {
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-sm font-semibold text-white flex items-center justify-center gap-2 transition-colors"
+            className="w-full py-2.5 px-4 rounded-lg btn-primary disabled:opacity-50 text-sm font-semibold text-white flex items-center justify-center gap-2 transition-colors"
           >
             <Lock className="w-4 h-4" />
             {loading ? 'Please wait...' : needsSetup ? 'Create Admin & Launch' : 'Sign In'}
