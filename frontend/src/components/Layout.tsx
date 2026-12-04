@@ -57,7 +57,7 @@ function Brand({ onDark = false }: { onDark?: boolean }) {
 /** Navigation on the dark sidebar / drawer surface (same look in light and dark mode). */
 function NavList({ onNavigate }: { onNavigate?: () => void }) {
   return (
-    <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto" aria-label="Main">
+    <nav className="flex-1 min-h-0 px-3 py-4 space-y-5 overflow-y-auto" aria-label="Main">
       {groups.map((g) => (
         <div key={g}>
           <div className="px-3 mb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-white/35">{g}</div>
@@ -128,7 +128,7 @@ function ThemeSwitch() {
 
 function UserFooter({ user, onLogout }: LayoutProps) {
   return (
-    <div className="p-3 border-t border-white/10 space-y-3">
+    <div className="shrink-0 p-3 border-t border-white/10 space-y-3">
       <ThemeSwitch />
       <div className="flex items-center gap-3 px-1">
         <div className="w-8 h-8 rounded-full bg-white/10 text-white/80 text-xs font-semibold flex items-center justify-center uppercase shrink-0">
@@ -181,7 +181,7 @@ export function Layout({ user, onLogout }: LayoutProps) {
       </aside>
 
       {/* Mobile / tablet top bar */}
-      <header className="lg:hidden sticky top-0 z-40 bg-surface/85 backdrop-blur-md border-b border-slate-200 pt-[env(safe-area-inset-top)]">
+      <header className="lg:hidden sticky top-0 z-40 bg-surface border-b border-slate-200 pt-[env(safe-area-inset-top)]">
         <div className="h-14 flex items-center justify-between gap-3 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))]">
           <Brand />
           <button
@@ -195,33 +195,32 @@ export function Layout({ user, onLogout }: LayoutProps) {
         </div>
       </header>
 
-      {/* Mobile / tablet drawer */}
-      <div
-        className={`lg:hidden fixed inset-0 z-50 transition-opacity duration-200 ${
-          drawerOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-        aria-hidden={!drawerOpen}
-      >
-        <div className="absolute inset-0 bg-black/50" onClick={() => setDrawerOpen(false)} />
-        <aside
-          className={`absolute right-0 top-0 h-full w-[min(20rem,85vw)] bg-ink shadow-pop flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)] transition-transform duration-300 ease-out-soft motion-reduce:transition-none ${
-            drawerOpen ? 'translate-x-0' : 'translate-x-full'
-          }`}
-        >
-          <div className="h-14 px-4 flex items-center justify-between border-b border-white/10">
-            <Brand onDark />
-            <button
-              onClick={() => setDrawerOpen(false)}
-              aria-label="Close menu"
-              className="p-3 -m-1 rounded-lg text-white/60 hover:bg-white/10"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-          <NavList onNavigate={() => setDrawerOpen(false)} />
-          <UserFooter user={user} onLogout={onLogout} />
-        </aside>
-      </div>
+      {/* Mobile / tablet drawer. Rendered only while open: iOS Safari mis-composites a permanently
+          mounted, transform-hidden fixed panel (the lower half drew offset), so it mounts and slides in. */}
+      {drawerOpen && (
+        <div className="lg:hidden fixed inset-0 z-50">
+          <div className="absolute inset-0 bg-black/50 animate-[ua-fade_200ms_ease-out_both]" onClick={() => setDrawerOpen(false)} />
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Menu"
+            className="absolute right-0 top-0 bottom-0 w-[min(20rem,85vw)] bg-ink shadow-pop flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)] animate-[ua-slide-in_280ms_var(--ease-out-soft)_both]"
+          >
+            <div className="h-14 shrink-0 px-4 flex items-center justify-between border-b border-white/10">
+              <Brand onDark />
+              <button
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close menu"
+                className="p-3 -m-1 rounded-lg text-white/60 hover:bg-white/10"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <NavList onNavigate={() => setDrawerOpen(false)} />
+            <UserFooter user={user} onLogout={onLogout} />
+          </aside>
+        </div>
+      )}
 
       <main className="flex-1 min-w-0">
         <div
@@ -234,7 +233,7 @@ export function Layout({ user, onLogout }: LayoutProps) {
 
       {/* Phone bottom bar (tablets and the unfolded Duo use the top bar + drawer) */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-surface/90 backdrop-blur-md border-t border-slate-200 pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-slate-200 pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
         aria-label="Primary"
       >
         <div className="grid grid-cols-4">

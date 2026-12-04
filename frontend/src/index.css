@@ -251,6 +251,19 @@
     transform: none;
   }
 }
+@keyframes ua-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ua-slide-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: none;
+  }
+}
 @keyframes ua-grow {
   from {
     transform: scaleX(0);
