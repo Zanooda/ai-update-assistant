@@ -28,38 +28,38 @@ const navItems = [
 export function Layout({ user, onLogout }: LayoutProps) {
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      <aside className="w-64 shrink-0 border-r border-slate-200 bg-white flex flex-col">
-        <div className="p-5 border-b border-slate-200 flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-slate-900 flex items-center justify-center">
-            <Activity className="w-5 h-5 text-white" />
+      <aside className="w-56 shrink-0 border-r border-slate-200 bg-white flex flex-col">
+        <div className="px-4 py-3.5 border-b border-slate-200 flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-slate-900 flex items-center justify-center shrink-0">
+            <Activity className="w-4 h-4 text-white" />
           </div>
-          <div>
-            <div className="font-semibold text-sm tracking-tight text-slate-900">Update Assistant</div>
-            <div className="text-[11px] text-slate-500">Modular CVE & Patch Ops</div>
+          <div className="min-w-0">
+            <div className="font-semibold text-sm tracking-tight text-slate-900 truncate">Update Assistant</div>
+            <div className="text-[11px] text-slate-500 truncate">CVE & Patch Ops</div>
           </div>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1">
+        <nav className="flex-1 p-2.5 space-y-0.5">
           {navItems.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
               to={to}
               end={end}
               className={({ isActive }) =>
-                `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                `flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                   isActive
                     ? 'bg-blue-50 text-blue-700 border border-blue-200'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-transparent'
                 }`
               }
             >
-              <Icon className="w-4 h-4" />
-              {label}
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate">{label}</span>
             </NavLink>
           ))}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 flex items-center justify-between">
+        <div className="px-3.5 py-3 border-t border-slate-200 flex items-center justify-between">
           <div className="min-w-0">
             <div className="text-xs font-medium text-slate-800 truncate">{user.username}</div>
             <div className="text-[11px] text-slate-500 uppercase">{user.role}</div>
@@ -67,7 +67,7 @@ export function Layout({ user, onLogout }: LayoutProps) {
           <button
             onClick={onLogout}
             title="Sign out"
-            className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-slate-100 transition-colors"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-slate-100 transition-colors"
           >
             <LogOut className="w-4 h-4" />
           </button>
@@ -75,7 +75,7 @@ export function Layout({ user, onLogout }: LayoutProps) {
       </aside>
 
       <main className="flex-1 min-w-0 overflow-y-auto">
-        <div className="max-w-7xl mx-auto p-6 lg:p-8">
+        <div className="w-full max-w-[1680px] mx-auto px-4 py-4 lg:px-5 lg:py-5">
           <Outlet />
         </div>
       </main>

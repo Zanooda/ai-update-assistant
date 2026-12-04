@@ -76,6 +76,7 @@ export interface Target {
   updated_at: string;
   software_count: number;
   vuln_counts: Record<string, number>;
+  fixable_vuln_counts?: Record<string, number>;
   jumphost_chain: JumphostNode[];
 }
 
@@ -258,6 +259,7 @@ export interface DashboardSummary {
   targets_offline: number;
   software_total: number;
   vulns_open: Record<string, number>;
+  vulns_fixable?: Record<string, number>;
   active_jobs: number;
   backups_total: number;
   recent_jobs: UpgradeJob[];

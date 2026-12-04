@@ -1004,3 +1004,35 @@ async def test_obsolete_cleanup_job_excludes_unrelated_cves(db_session_factory, 
         assert "libssl1.1" in joined
         assert "CVE-2026-UNRELATED-999" not in joined
         assert "obsolete" in joined.lower()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_orphaned_jobs_on_startup(db_session_factory):
+    """Any non-terminal UpgradeJob left behind by a restart is marked failed on startup with a status_change event."""
+    from app.main import reconcile_orphaned_jobs
+    from app.models.models import Target, UpgradeEvent, UpgradeJob
+
+    async with db_session_factory() as db:
+        t = Target(id="orphan-target-1", name="node-01", target_type="linux_ssh", status="online")
+        db.add(t)
+        db.add_all(
+            [
+                UpgradeJob(id="job-orphan-1", target_id=t.id, status="planning", autonomy_mode="plan_approval"),
+                UpgradeJob(id="job-done-1", target_id=t.id, status="completed", autonomy_mode="plan_approval"),
+            ]
+        )
+        await db.commit()
+
+    count = await reconcile_orphaned_jobs(db_session_factory)
+    assert count == 1
+
+    async with db_session_factory() as db:
+        j1 = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == "job-orphan-1"))).scalar_one()
+        j2 = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == "job-done-1"))).scalar_one()
+        assert j1.status == "failed"
+        assert "server restart" in (j1.error_message or "").lower()
+        assert j1.finished_at is not None
+        assert j2.status == "completed"
+        evs = (await db.execute(select(UpgradeEvent).where(UpgradeEvent.job_id == "job-orphan-1"))).scalars().all()
+        assert len(evs) == 1
+        assert evs[0].event_type == "status_change"

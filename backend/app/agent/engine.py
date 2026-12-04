@@ -288,7 +288,7 @@ class AIUpgradeRunner:
                 )
                 plan_md = job.plan_markdown
 
-                if not self.resume_mode:
+                if not self.resume_mode or not plan_md:
                     # --- PHASE 1: PLANNING ---
                     await self._set_status(
                         db,

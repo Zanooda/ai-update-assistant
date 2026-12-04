@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,7 +20,46 @@ from app.core.config import get_settings
 from app.core.database import create_tables, get_session_factory, init_engine
 from app.core.scheduler import periodic_scheduler
 from app.core.telegram_bot import telegram_bot
-from app.models.models import User
+from app.models.models import UpgradeEvent, UpgradeJob, User
+
+logger = logging.getLogger(__name__)
+_TERMINAL_JOB_STATUSES = ("completed", "failed", "cancelled", "rolled_back")
+
+
+async def reconcile_orphaned_jobs(session_factory) -> int:
+    """Mark any non-terminal UpgradeJobs left behind by a prior process restart as failed so they can be resumed."""
+    now = datetime.now(timezone.utc)
+    msg = "Interrupted by server restart — click Resume to continue."
+    async with session_factory() as db:
+        orphans = (
+            await db.execute(
+                select(UpgradeJob).where(UpgradeJob.status.notin_(_TERMINAL_JOB_STATUSES))
+            )
+        ).scalars().all()
+        if not orphans:
+            return 0
+        for job in orphans:
+            job.status = "failed"
+            job.error_message = msg
+            job.pending_action_json = None
+            job.finished_at = now
+            max_seq = (
+                await db.execute(
+                    select(func.coalesce(func.max(UpgradeEvent.seq), 0)).where(UpgradeEvent.job_id == job.id)
+                )
+            ).scalar_one()
+            db.add(
+                UpgradeEvent(
+                    job_id=job.id,
+                    seq=int(max_seq) + 1,
+                    event_type="status_change",
+                    payload_json={"status": "failed", "message": msg},
+                    created_at=now,
+                )
+            )
+        await db.commit()
+        logger.warning("Reconciled %d orphaned upgrade job(s) after server restart", len(orphans))
+        return len(orphans)
 
 
 @asynccontextmanager
@@ -26,10 +67,11 @@ async def lifespan(_app: FastAPI):
     cfg = get_settings()
     init_engine(cfg.database_url)
     await create_tables()
+    sf = get_session_factory()
+    await reconcile_orphaned_jobs(sf)
 
     # Optional env-based admin bootstrap if configured and no users exist yet
     if cfg.bootstrap_admin_username and cfg.bootstrap_admin_password:
-        sf = get_session_factory()
         async with sf() as db:
             count = (await db.execute(select(func.count()).select_from(User))).scalar_one()
             if count == 0:

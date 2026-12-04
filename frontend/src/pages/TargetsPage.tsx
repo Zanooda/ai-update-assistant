@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { JumphostChainPill, StatusBadge, TargetTypeIcon } from '../components/Badges';
+import { ResizableTh, useColumnWidths } from '../components/ResizableTable';
 import type {
   AutonomyMode,
   AutoRemediateSeverity,
@@ -270,16 +271,31 @@ export function TargetsPage() {
     }
   };
 
+  const {
+    widths: colW,
+    startResize: resizeCol,
+    resetColumnWidth: resetCol,
+  } = useColumnWidths('ua_col_widths_targets_v1', {
+    system: 420,
+    pkgs: 75,
+    fixable: 230,
+    unfixed: 190,
+    actions: 310,
+  });
+
+  const typeLabel = (t: TargetType) =>
+    t === 'kubernetes' ? 'Kubernetes' : t === 'docker_host' ? 'Docker Host' : 'Linux SSH';
+
   const inputCls =
     'w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600';
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Systems & Targets</h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Connect Linux hosts, Docker hosts, and Kubernetes/Helm clusters directly or through SSH jumphosts.
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Systems & Targets</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Linux hosts, Docker hosts, and Kubernetes/Helm clusters — direct or via SSH jumphosts.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -288,171 +304,291 @@ export function TargetsPage() {
               setImportMsg('');
               setShowImportModal(true);
             }}
-            className="px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300"
+            className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300"
           >
             Import SSH / Ansible
           </button>
           <button
             onClick={openCreateModal}
-            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-2"
+            className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-1.5"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-3.5 h-3.5" />
             Add Target
           </button>
         </div>
       </div>
 
       {error && (
-        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>
+        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>
       )}
 
-      <div className="space-y-3">
-        {targets.length === 0 ? (
-          <div className="p-10 rounded-xl bg-white border border-slate-200 text-center text-sm text-slate-500">
-            No targets configured yet. Click <span className="text-slate-900 font-semibold">Add Target</span> to connect your first server, Docker host, or Kubernetes cluster.
-          </div>
-        ) : (
-          targets.map((t) => {
-            const tr = testResults[t.id];
-            const crit = t.vuln_counts.CRITICAL || 0;
-            const high = t.vuln_counts.HIGH || 0;
-            const med = t.vuln_counts.MEDIUM || 0;
-            return (
-              <div key={t.id} className="p-5 rounded-xl bg-white border border-slate-200 shadow-xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
-                      <TargetTypeIcon type={t.target_type} className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <Link
-                          to={`/targets/${t.id}`}
-                          className="font-semibold text-base text-slate-900 hover:text-blue-700 transition-colors"
-                        >
-                          {t.name}
-                        </Link>
-                        <StatusBadge status={t.status} />
-                        <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
-                          {t.target_type}
-                        </span>
-                        <span className="text-[11px] px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                          AI: {t.autonomy_mode}
-                        </span>
-                        {t.auto_remediate_policy_json?.enabled && (
-                          <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">
-                            Auto-Patch: {t.auto_remediate_policy_json.autonomy_mode || 'plan_approval'} · ≥
-                            {t.auto_remediate_policy_json.min_severity || 'HIGH'}
-                            {t.auto_remediate_policy_json.kev_only ? ' · KEV' : ''}
-                          </span>
-                        )}
-                        {t.os_info_json.reboot_required && (
-                          <span className="text-[11px] px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-medium">
-                            Reboot Required
-                          </span>
-                        )}
-                        {Number(t.os_info_json.obsolete_count || 0) > 0 && (
-                          <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                            {t.os_info_json.obsolete_count} obsolete pkgs
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3 mt-1 text-xs text-slate-500">
-                        <span>{t.os_info_json.pretty_name || t.connection_config_json.host || 'Not inventoried yet'}</span>
-                        <JumphostChainPill chain={t.jumphost_chain} targetLabel={t.name} />
-                        {t.hypervisor_credential_id && (
-                          <span className="text-teal-700 text-[11px] font-medium">
-                            VM Snapshot: {t.hypervisor_config_json.provider}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+      {targets.length === 0 ? (
+        <div className="p-8 rounded-xl bg-white border border-slate-200 text-center text-sm text-slate-500">
+          No targets configured yet. Click <span className="text-slate-900 font-semibold">Add Target</span> to connect your first server, Docker host, or Kubernetes cluster.
+        </div>
+      ) : (
+        <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
+          <table
+            className="text-left text-xs table-fixed"
+            style={{
+              width: colW.system + colW.pkgs + colW.fixable + colW.unfixed + colW.actions,
+              minWidth: '100%',
+            }}
+          >
+            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+              <tr>
+                <ResizableTh
+                  width={colW.system}
+                  onResizeStart={(e) => resizeCol('system', e)}
+                  onResetWidth={() => resetCol('system')}
+                  className="px-3 py-2.5"
+                >
+                  System
+                </ResizableTh>
+                <ResizableTh
+                  width={colW.pkgs}
+                  onResizeStart={(e) => resizeCol('pkgs', e)}
+                  onResetWidth={() => resetCol('pkgs')}
+                  className="px-3 py-2.5 text-right"
+                >
+                  PKGs
+                </ResizableTh>
+                <ResizableTh
+                  width={colW.fixable}
+                  onResizeStart={(e) => resizeCol('fixable', e)}
+                  onResetWidth={() => resetCol('fixable')}
+                  className="px-3 py-2.5"
+                >
+                  Fixable CVEs
+                </ResizableTh>
+                <ResizableTh
+                  width={colW.unfixed}
+                  onResizeStart={(e) => resizeCol('unfixed', e)}
+                  onResetWidth={() => resetCol('unfixed')}
+                  className="px-3 py-2.5"
+                >
+                  Unfixed CVEs
+                </ResizableTh>
+                <ResizableTh
+                  width={colW.actions}
+                  onResizeStart={(e) => resizeCol('actions', e)}
+                  onResetWidth={() => resetCol('actions')}
+                  className="px-3 py-2.5 text-right"
+                >
+                  Actions
+                </ResizableTh>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {targets.map((t) => {
+                const tr = testResults[t.id];
+                const openTotal = Object.values(t.vuln_counts || {}).reduce((a, b) => a + b, 0);
+                const fx = t.fixable_vuln_counts || {};
+                const fxCrit = fx.CRITICAL || 0;
+                const fxHigh = fx.HIGH || 0;
+                const fxMed = fx.MEDIUM || 0;
+                const fxLow = fx.LOW || 0;
+                const fixableTotal = Object.values(fx).reduce((a, b) => a + b, 0);
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-mono font-medium">
-                      <span className="text-slate-600">PKG:{t.software_count}</span>
-                      <span className="text-red-700">C:{crit}</span>
-                      <span className="text-orange-700">H:{high}</span>
-                      <span className="text-amber-700">M:{med}</span>
-                    </div>
+                const ufCrit = Math.max(0, (t.vuln_counts.CRITICAL || 0) - fxCrit);
+                const ufHigh = Math.max(0, (t.vuln_counts.HIGH || 0) - fxHigh);
+                const ufMed = Math.max(0, (t.vuln_counts.MEDIUM || 0) - fxMed);
+                const unfixedTotal = Math.max(0, openTotal - fixableTotal);
 
-                    <button
-                      onClick={() => handleAction(t.id, 'test')}
-                      disabled={busyId !== null}
-                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center gap-1.5"
-                    >
-                      <Wifi className="w-3.5 h-3.5" />
-                      {busyId === `${t.id}:test` ? '...' : 'Test'}
-                    </button>
-                    <button
-                      onClick={() => handleAction(t.id, 'inventory')}
-                      disabled={busyId !== null}
-                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center gap-1.5"
-                    >
-                      <PackageSearch className="w-3.5 h-3.5" />
-                      {busyId === `${t.id}:inventory` ? 'Collecting...' : 'Inventory'}
-                    </button>
-                    <button
-                      onClick={() => handleAction(t.id, 'scan')}
-                      disabled={busyId !== null}
-                      className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-700 border border-blue-200 flex items-center gap-1.5"
-                    >
-                      <ShieldAlert className="w-3.5 h-3.5" />
-                      {busyId === `${t.id}:scan` ? 'Scanning...' : 'Scan CVEs'}
-                    </button>
-                    <Link
-                      to={`/targets/${t.id}`}
-                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
-                    >
-                      Open
-                    </Link>
-                    <button
-                      onClick={() => openEditModal(t)}
-                      title="Edit target"
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-blue-700 hover:bg-slate-100"
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => handleDelete(t.id)}
-                      disabled={busyId === `${t.id}:delete`}
-                      title="Delete target"
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-slate-100 disabled:opacity-40"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {tr && (
-                  <div
-                    className={`p-3 rounded-lg text-xs border ${
-                      tr.ok
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-red-50 border-red-200 text-red-700'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 font-medium">
-                      {tr.ok ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
-                      {tr.message} {tr.latency_ms ? `(${tr.latency_ms}ms)` : ''}
-                    </div>
-                    {tr.hops.length > 0 && (
-                      <div className="mt-1.5 space-y-0.5 text-[11px] font-mono">
-                        {tr.hops.map((h, idx) => (
-                          <div key={idx}>
-                            Hop {idx + 1}: {h.name} ({h.host}:{h.port}) — {h.ok ? `${h.latency_ms}ms` : h.error}
+                return (
+                  <Fragment key={t.id}>
+                    <tr className="hover:bg-slate-50/80 transition-colors">
+                      <td className="px-3 py-2.5 overflow-hidden">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            title={typeLabel(t.target_type)}
+                            className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0"
+                          >
+                            <TargetTypeIcon type={t.target_type} className="w-4 h-4" />
                           </div>
-                        ))}
-                      </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Link
+                                to={`/targets/${t.id}`}
+                                className="font-semibold text-sm text-slate-900 hover:text-blue-700 transition-colors truncate"
+                              >
+                                {t.name}
+                              </Link>
+                              <StatusBadge status={t.status} />
+                              {t.auto_remediate_policy_json?.enabled && (
+                                <span
+                                  className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium"
+                                  title="Automatic CVE remediation enabled"
+                                >
+                                  Auto-Patch ≥{t.auto_remediate_policy_json.min_severity || 'HIGH'}
+                                  {t.auto_remediate_policy_json.kev_only ? ' · KEV' : ''}
+                                </span>
+                              )}
+                              {t.os_info_json.reboot_required && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-medium">
+                                  Reboot
+                                </span>
+                              )}
+                              {Number(t.os_info_json.obsolete_count || 0) > 0 && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                                  {t.os_info_json.obsolete_count} obsolete
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500 overflow-hidden">
+                              <span className="truncate">
+                                {t.os_info_json.pretty_name || t.connection_config_json.host || 'Not inventoried yet'}
+                              </span>
+                              <JumphostChainPill chain={t.jumphost_chain} targetLabel={t.name} />
+                              {t.hypervisor_credential_id && (
+                                <span className="text-teal-700 font-medium shrink-0">
+                                  Snap: {t.hypervisor_config_json.provider}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-2.5 text-right font-mono text-slate-700 whitespace-nowrap">
+                        {t.software_count}
+                      </td>
+
+                      <td className="px-3 py-2.5 overflow-hidden">
+                        {fixableTotal > 0 ? (
+                          <Link
+                            to={`/targets/${t.id}`}
+                            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-emerald-50/70 hover:bg-emerald-100/70 border border-emerald-200 font-mono text-[11px] font-semibold transition-colors"
+                            title={`${fixableTotal} fixable CVE(s): ${fxCrit} Critical, ${fxHigh} High, ${fxMed} Medium, ${fxLow} Low`}
+                          >
+                            <span className="text-emerald-800">{fixableTotal}</span>
+                            <span className="text-slate-300">|</span>
+                            <span className={fxCrit > 0 ? 'text-red-700' : 'text-slate-400'}>C:{fxCrit}</span>
+                            <span className={fxHigh > 0 ? 'text-orange-700' : 'text-slate-400'}>H:{fxHigh}</span>
+                            <span className={fxMed > 0 ? 'text-amber-700' : 'text-slate-400'}>M:{fxMed}</span>
+                            {fxLow > 0 && <span className="text-sky-700">L:{fxLow}</span>}
+                          </Link>
+                        ) : openTotal > 0 ? (
+                          <span
+                            className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-medium"
+                            title="All open CVEs on this target currently have no upstream fix available"
+                          >
+                            0 fixable
+                          </span>
+                        ) : t.last_scan_at ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-medium">
+                            Clean
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2.5 overflow-hidden">
+                        {unfixedTotal > 0 ? (
+                          <span
+                            className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-500"
+                            title={`${unfixedTotal} unfixed CVE(s) without an upstream patch/image upgrade`}
+                          >
+                            <span className="font-medium text-slate-600">{unfixedTotal}</span>
+                            <span className="text-slate-300">|</span>
+                            <span>C:{ufCrit}</span>
+                            <span>H:{ufHigh}</span>
+                            <span>M:{ufMed}</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 font-mono text-[11px]">0</span>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            onClick={() => handleAction(t.id, 'test')}
+                            disabled={busyId !== null}
+                            title="Test connection"
+                            className="px-2 py-1 rounded-md bg-white hover:bg-slate-100 text-[11px] text-slate-700 border border-slate-300 inline-flex items-center gap-1"
+                          >
+                            <Wifi className="w-3 h-3" />
+                            {busyId === `${t.id}:test` ? '...' : 'Test'}
+                          </button>
+                          <button
+                            onClick={() => handleAction(t.id, 'inventory')}
+                            disabled={busyId !== null}
+                            title="Collect software inventory"
+                            className="px-2 py-1 rounded-md bg-white hover:bg-slate-100 text-[11px] text-slate-700 border border-slate-300 inline-flex items-center gap-1"
+                          >
+                            <PackageSearch className="w-3 h-3" />
+                            {busyId === `${t.id}:inventory` ? '...' : 'Inv'}
+                          </button>
+                          <button
+                            onClick={() => handleAction(t.id, 'scan')}
+                            disabled={busyId !== null}
+                            title="Scan CVEs"
+                            className="px-2 py-1 rounded-md bg-blue-50 hover:bg-blue-100 text-[11px] font-medium text-blue-700 border border-blue-200 inline-flex items-center gap-1"
+                          >
+                            <ShieldAlert className="w-3 h-3" />
+                            {busyId === `${t.id}:scan` ? '...' : 'Scan'}
+                          </button>
+                          <Link
+                            to={`/targets/${t.id}`}
+                            className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-[11px] font-semibold text-white"
+                          >
+                            Open
+                          </Link>
+                          <button
+                            onClick={() => openEditModal(t)}
+                            title="Edit target"
+                            className="p-1 rounded-md text-slate-500 hover:text-blue-700 hover:bg-slate-100"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDelete(t.id)}
+                            disabled={busyId === `${t.id}:delete`}
+                            title="Delete target"
+                            className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-slate-100 disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+
+                    {tr && (
+                      <tr>
+                        <td colSpan={5} className="px-3 py-2 bg-slate-50/50">
+                          <div
+                            className={`px-3 py-2 rounded-lg text-xs border ${
+                              tr.ok
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : 'bg-red-50 border-red-200 text-red-700'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 font-medium">
+                              {tr.ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                              {tr.message} {tr.latency_ms ? `(${tr.latency_ms}ms)` : ''}
+                            </div>
+                            {tr.hops.length > 0 && (
+                              <div className="mt-1 space-y-0.5 text-[11px] font-mono">
+                                {tr.hops.map((h, idx) => (
+                                  <div key={idx}>
+                                    Hop {idx + 1}: {h.name} ({h.host}:{h.port}) — {h.ok ? `${h.latency_ms}ms` : h.error}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
                     )}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Import SSH Config / Ansible Modal */}
       {showImportModal && (

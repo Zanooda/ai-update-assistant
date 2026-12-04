@@ -53,16 +53,21 @@ async def _serialize_target(db: AsyncSession, target: Target) -> TargetResponse:
         await db.execute(select(func.count()).select_from(SoftwareItem).where(SoftwareItem.target_id == target.id))
     ).scalar_one()
 
+    is_fixable_col = VulnerabilityFinding.fixed_version.is_not(None)
     vrows = (
         await db.execute(
-            select(VulnerabilityFinding.severity, func.count())
+            select(VulnerabilityFinding.severity, is_fixable_col, func.count())
             .where(VulnerabilityFinding.target_id == target.id, VulnerabilityFinding.status == "open")
-            .group_by(VulnerabilityFinding.severity)
+            .group_by(VulnerabilityFinding.severity, is_fixable_col)
         )
     ).all()
     vuln_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
-    for sev, cnt in vrows:
-        vuln_counts[sev] = int(cnt)
+    fixable_vuln_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+    for sev, is_fixable, cnt in vrows:
+        c = int(cnt)
+        vuln_counts[sev] = vuln_counts.get(sev, 0) + c
+        if is_fixable:
+            fixable_vuln_counts[sev] = fixable_vuln_counts.get(sev, 0) + c
 
     # Determine effective jumphost chain (target override or credential's jumphost)
     start_jump_id = target.jumphost_credential_id
@@ -83,6 +88,7 @@ async def _serialize_target(db: AsyncSession, target: Target) -> TargetResponse:
         hypervisor_credential_id=target.hypervisor_credential_id,
         hypervisor_config_json=target.hypervisor_config_json or {},
         autonomy_mode=target.autonomy_mode,
+        auto_remediate_policy_json=target.auto_remediate_policy_json or {},
         tags_json=target.tags_json or [],
         health_probes_json=target.health_probes_json or [],
         status=target.status,
@@ -94,6 +100,7 @@ async def _serialize_target(db: AsyncSession, target: Target) -> TargetResponse:
         updated_at=target.updated_at,
         software_count=int(sw_count),
         vuln_counts=vuln_counts,
+        fixable_vuln_counts=fixable_vuln_counts,
         jumphost_chain=chain,
     )
 

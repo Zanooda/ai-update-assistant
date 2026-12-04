@@ -74,16 +74,21 @@ async def get_dashboard(
         )
     ).scalar_one()
 
+    is_fixable_col = VulnerabilityFinding.fixed_version.is_not(None)
     vrows = (
         await db.execute(
-            select(VulnerabilityFinding.severity, func.count())
+            select(VulnerabilityFinding.severity, is_fixable_col, func.count())
             .where(VulnerabilityFinding.status == "open")
-            .group_by(VulnerabilityFinding.severity)
+            .group_by(VulnerabilityFinding.severity, is_fixable_col)
         )
     ).all()
     vulns_open = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
-    for sev, cnt in vrows:
-        vulns_open[sev] = int(cnt)
+    vulns_fixable = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+    for sev, is_fixable, cnt in vrows:
+        c = int(cnt)
+        vulns_open[sev] = vulns_open.get(sev, 0) + c
+        if is_fixable:
+            vulns_fixable[sev] = vulns_fixable.get(sev, 0) + c
 
     recent_job_rows = (
         await db.execute(
@@ -112,6 +117,7 @@ async def get_dashboard(
         targets_offline=int(targets_offline),
         software_total=int(software_total),
         vulns_open=vulns_open,
+        vulns_fixable=vulns_fixable,
         active_jobs=int(active_jobs),
         backups_total=int(backups_total),
         recent_jobs=recent_jobs,
