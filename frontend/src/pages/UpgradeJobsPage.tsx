@@ -19,7 +19,7 @@ export function UpgradeJobsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900 tracking-tight">AI Upgrade & Remediation Runs</h1>
+        <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">AI Upgrade & Remediation Runs</h1>
         <p className="text-sm text-slate-500 mt-0.5">
           Open any run to watch live terminal output, approve commands, chat interactively with the AI, or trigger rollback.
         </p>
@@ -37,11 +37,11 @@ export function UpgradeJobsPage() {
             <Link
               key={j.id}
               to={`/jobs/${j.id}`}
-              className="block p-5 rounded-xl bg-white border border-slate-200 shadow-xs hover:border-blue-400 transition-colors"
+              className="block p-4 sm:p-5 rounded-xl bg-white border border-slate-200 shadow-xs hover:border-blue-400 transition-colors"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 shrink-0 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center">
                     <Bot className="w-4 h-4 text-blue-600" />
                   </div>
                   <div>
@@ -58,7 +58,7 @@ export function UpgradeJobsPage() {
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   <StatusBadge status={j.status} />
                   <span className="text-xs text-slate-500 flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5" />

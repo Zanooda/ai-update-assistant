@@ -161,7 +161,7 @@ export function UpgradeConsolePage() {
             <ArrowLeft className="w-3.5 h-3.5" /> Back to AI Upgrades
           </Link>
           <div className="flex items-center gap-3 flex-wrap">
-            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
               <Bot className="w-5 h-5 text-blue-600" />
               {job.target_name || job.target_id.slice(0, 8)}
             </h1>
@@ -177,22 +177,22 @@ export function UpgradeConsolePage() {
         </div>
 
         {!isTerminal && (
-          <div className="flex items-center gap-2">
+          <div className="grid grid-cols-3 sm:flex items-center gap-2 w-full sm:w-auto">
             <button
               onClick={() => handleControl('pause')}
-              className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center gap-1.5"
+              className="px-3 py-2.5 sm:py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center justify-center gap-1.5"
             >
               <Pause className="w-3.5 h-3.5" /> Pause
             </button>
             <button
               onClick={() => handleControl('resume')}
-              className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center gap-1.5"
+              className="px-3 py-2.5 sm:py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center justify-center gap-1.5"
             >
               <Play className="w-3.5 h-3.5" /> Resume
             </button>
             <button
               onClick={() => handleControl('abort')}
-              className="px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 border border-red-200 flex items-center gap-1.5"
+              className="px-3 py-2.5 sm:py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 border border-red-200 flex items-center justify-center gap-1.5"
             >
               <Square className="w-3.5 h-3.5" /> Abort
             </button>
@@ -201,7 +201,7 @@ export function UpgradeConsolePage() {
       </div>
 
       {/* Phase Stepper */}
-      <div className="grid grid-cols-5 gap-2">
+      <div className="grid grid-cols-5 gap-1 sm:gap-2">
         {PHASES.map((p, idx) => {
           const active =
             job.status === p ||
@@ -212,7 +212,7 @@ export function UpgradeConsolePage() {
           return (
             <div
               key={p}
-              className={`px-3 py-2 rounded-lg text-xs font-medium text-center border ${
+              className={`px-1 sm:px-3 py-2 rounded-lg text-[10px] sm:text-xs leading-tight font-medium text-center border break-words ${
                 active
                   ? 'bg-blue-50 border-blue-400 text-blue-800'
                   : skippedBackup
@@ -494,7 +494,7 @@ export function UpgradeConsolePage() {
       {/* Split Workbench */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Live Timeline & Terminal (2 cols) */}
-        <div className="lg:col-span-2 rounded-xl bg-white border border-slate-200 shadow-xs flex flex-col h-[640px]">
+        <div className="lg:col-span-2 rounded-xl bg-white border border-slate-200 shadow-xs flex flex-col h-[70dvh] lg:h-[640px] min-h-[420px]">
           <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-2 text-xs font-semibold text-slate-800">
             <Terminal className="w-4 h-4 text-slate-600" />
             Live Execution Timeline & Terminal Output

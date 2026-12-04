@@ -5,6 +5,7 @@ import { api } from '../api/client';
 import { SeverityBadge, StatusBadge } from '../components/Badges';
 import { ResizableTh, useColumnWidths } from '../components/ResizableTable';
 import { SortableTh, sortVulnerabilities, type SortDir, type VulnSortKey } from '../components/SortableHeader';
+import { VulnCard, MobileSortBar } from '../components/VulnCards';
 import type { AutonomyMode, Target, Vulnerability } from '../types';
 
 export function VulnerabilitiesPage() {
@@ -219,7 +220,7 @@ export function VulnerabilitiesPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Fleet CVE Explorer</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Fleet CVE Explorer</h1>
           <p className="text-sm text-slate-500 mt-0.5">
             All vulnerabilities discovered via OSV.dev and Trivy across your Linux, Docker, and Kubernetes targets.
           </p>
@@ -230,7 +231,7 @@ export function VulnerabilitiesPage() {
             setShowRemediateModal(true);
           }}
           disabled={scopedCveIds.length === 0}
-          className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5"
+          className="w-full sm:w-auto min-h-11 sm:min-h-0 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
         >
           <Wrench className="w-3.5 h-3.5" />
           AI Remediate (
@@ -247,8 +248,8 @@ export function VulnerabilitiesPage() {
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+        <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[220px] sm:max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -314,7 +315,82 @@ export function VulnerabilitiesPage() {
         </button>
       </div>
 
-      <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
+      {/* Phones: card list */}
+      <div className="md:hidden space-y-2">
+        <MobileSortBar
+          options={[
+            { key: 'severity', label: 'Severity' },
+            { key: 'cve_id', label: 'CVE' },
+            { key: 'target_name', label: 'Target' },
+            { key: 'package_name', label: 'Package' },
+            { key: 'fix_status', label: 'Fix status' },
+          ]}
+          sortKey={sortKey}
+          sortDir={sortDir}
+          onChange={(k, d) => {
+            setSortKey(k);
+            setSortDir(d);
+          }}
+          leading={
+            <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-700">
+              <input
+                type="checkbox"
+                checked={allOpenSelected}
+                onChange={toggleSelectAll}
+                disabled={openFilteredVulns.length === 0}
+              />
+              All ({openFilteredVulns.length})
+            </label>
+          }
+        />
+        {loading ? (
+          <div className="p-6 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">Loading vulnerabilities...</div>
+        ) : sortedVulns.length === 0 ? (
+          <div className="p-6 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">No matching CVEs found.</div>
+        ) : (
+          <ul className="rounded-xl border border-slate-200 shadow-xs divide-y divide-slate-200 overflow-hidden">
+            {sortedVulns.map((v) => (
+              <VulnCard
+                key={v.id}
+                v={v}
+                showTarget
+                selected={selectedIds.has(v.id)}
+                onToggle={v.status === 'open' ? () => toggleRow(v.id) : undefined}
+                footer={
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {v.status !== 'open' && <StatusBadge status={v.status} />}
+                    <button
+                      onClick={() => toggleIgnore(v)}
+                      className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-[11px] text-slate-700"
+                    >
+                      {v.status === 'ignored' ? 'Reopen' : 'Ignore'}
+                    </button>
+                    {v.status === 'open' && (
+                      <>
+                        <button
+                          onClick={() => handleRollingWave(v.cve_id)}
+                          className="px-3 py-2 rounded-lg bg-white border border-blue-300 text-[11px] font-medium text-blue-700"
+                        >
+                          Roll Fleet
+                        </button>
+                        <button
+                          onClick={() => handleQuickRemediate(v)}
+                          className="px-3 py-2 rounded-lg bg-blue-600 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                        >
+                          <Wrench className="w-3 h-3" />
+                          Fix with AI
+                        </button>
+                      </>
+                    )}
+                  </div>
+                }
+              />
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="hidden md:block rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
         <table
           className="text-left text-xs table-fixed"
           style={{
@@ -550,8 +626,8 @@ export function VulnerabilitiesPage() {
 
       {/* Launch Scoped AI Remediation Modal */}
       {showRemediateModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 shadow-xl">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 lg:bg-slate-900/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1 flex items-center gap-2">
               <Wrench className="w-5 h-5 text-blue-600" />
               Launch Filtered AI Remediation
