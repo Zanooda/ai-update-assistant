@@ -157,6 +157,32 @@ async def resolve_ai_config(
     }
 
 
+
+async def _plan_was_approved(db: AsyncSession, job_id: str, plan_markdown: str | None = None) -> bool:
+    """True if the job got past its plan approval gate before it was interrupted.
+
+    That is the case when the event log has an approved response to a plan_approval request, or
+    when a plan exists and the agent had already started executing commands (which only happens
+    after the gate). A job interrupted during planning has neither and must be re-approved.
+    """
+    rows = (
+        await db.execute(
+            select(UpgradeEvent.event_type, UpgradeEvent.payload_json)
+            .where(UpgradeEvent.job_id == job_id)
+            .order_by(UpgradeEvent.seq)
+        )
+    ).all()
+    last_kind = None
+    for event_type, payload in rows:
+        data = payload if isinstance(payload, dict) else {}
+        if event_type == "approval_request":
+            last_kind = data.get("kind")
+        elif event_type == "approval_response" and last_kind == "plan_approval" and data.get("approved"):
+            return True
+    if (plan_markdown or "").strip():
+        return any(event_type == "tool_call" for event_type, _ in rows)
+    return False
+
 OBSOLETE_CLEANUP_SENTINEL = "__OBSOLETE_CLEANUP__"
 
 
@@ -323,7 +349,19 @@ class AIUpgradeRunner:
                 )
                 plan_md = job.plan_markdown
 
-                if not self.resume_mode or not plan_md:
+                skip_planning = self.resume_mode and bool(plan_md)
+                if skip_planning and job.autonomy_mode in ("plan_approval", "interactive", "semi_autonomous"):
+                    # Resuming must never bypass the approval gate: only skip planning when this job's
+                    # plan was actually approved before it was interrupted.
+                    if not await _plan_was_approved(db, job.id, job.plan_markdown):
+                        skip_planning = False
+                        await self.hub.emit_event(
+                            db,
+                            job.id,
+                            "status_change",
+                            {"status": job.status, "message": "No approved plan found for this job; re-planning and asking for approval before resuming."},
+                        )
+                if not skip_planning:
                     # --- PHASE 1: PLANNING ---
                     await self._set_status(
                         db,

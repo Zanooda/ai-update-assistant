@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 from datetime import datetime, timezone
 
 import httpx
@@ -46,6 +47,39 @@ def deduplicate_findings(findings: list[NormalizedVulnerability]) -> list[Normal
             existing.summary = f.summary
     return list(best.values())
 
+
+
+async def replace_target_inventory(db: AsyncSession, target: Target, snapshot: Any) -> datetime:
+    """Swap a target's SoftwareItems for a fresh inventory snapshot.
+
+    Holds the same per-target lock as CVE scans: a scan that runs while the inventory is being
+    replaced would otherwise link findings to SoftwareItems that no longer exist (FOREIGN KEY error).
+    """
+    async with _get_target_lock(target.id):
+        old_items = (await db.execute(select(SoftwareItem).where(SoftwareItem.target_id == target.id))).scalars().all()
+        for old in old_items:
+            await db.delete(old)
+        await db.flush()
+        now = datetime.now(timezone.utc)
+        for item in snapshot.items:
+            db.add(
+                SoftwareItem(
+                    target_id=target.id,
+                    name=item.name,
+                    version=item.version,
+                    available_version=item.available_version,
+                    ecosystem=item.ecosystem,
+                    source_type=item.source_type,
+                    metadata_json=item.metadata,
+                    discovered_at=now,
+                )
+            )
+        target.os_info_json = snapshot.os_info
+        target.status = "online"
+        target.last_error = None
+        target.last_seen_at = now
+        await db.commit()
+        return now
 
 class HybridScanOrchestrator:
     def __init__(
