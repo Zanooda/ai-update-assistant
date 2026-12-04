@@ -8,7 +8,7 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_vault
@@ -28,6 +28,46 @@ _background_tasks: set[asyncio.Task] = set()
 @router.get("/backups/providers", response_model=list[str])
 async def list_backup_providers(_: User = Depends(get_current_user)) -> list[str]:
     return BackupRegistry.all_names()
+
+
+@router.get("/backups", response_model=list[BackupRecordResponse])
+async def list_fleet_backups(
+    target_id: str | None = None,
+    provider: str | None = None,
+    status_filter: str | None = None,
+    search: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[BackupRecordResponse]:
+    q = (
+        select(BackupRecord, Target.name)
+        .outerjoin(Target, Target.id == BackupRecord.target_id)
+        .order_by(BackupRecord.created_at.desc())
+    )
+    if target_id:
+        q = q.where(BackupRecord.target_id == target_id)
+    if provider:
+        q = q.where(BackupRecord.provider == provider)
+    if status_filter and status_filter != "all":
+        q = q.where(BackupRecord.status == status_filter)
+    if search:
+        like = f"%{search.strip()}%"
+        q = q.where(
+            or_(
+                BackupRecord.snapshot_ref.ilike(like),
+                BackupRecord.provider.ilike(like),
+                BackupRecord.artifact_path.ilike(like),
+                BackupRecord.rollback_instructions.ilike(like),
+                Target.name.ilike(like),
+            )
+        )
+    rows = (await db.execute(q.limit(500))).all()
+    results: list[BackupRecordResponse] = []
+    for rec, tname in rows:
+        item = BackupRecordResponse.model_validate(rec)
+        item.target_name = tname
+        results.append(item)
+    return results
 
 
 @router.get("/targets/{target_id}/backups", response_model=list[BackupRecordResponse])

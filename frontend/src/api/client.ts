@@ -160,6 +160,16 @@ export const api = {
     }),
 
   // Backups
+  listBackupProviders: () => request<string[]>('/api/backups/providers'),
+  listBackups: (params: { targetId?: string; provider?: string; status?: string; search?: string } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.targetId) qs.set('target_id', params.targetId);
+    if (params.provider) qs.set('provider', params.provider);
+    if (params.status && params.status !== 'all') qs.set('status_filter', params.status);
+    if (params.search) qs.set('search', params.search);
+    const s = qs.toString();
+    return request<BackupRecord[]>(`/api/backups${s ? `?${s}` : ''}`);
+  },
   listTargetBackups: (targetId: string) => request<BackupRecord[]>(`/api/targets/${targetId}/backups`),
   triggerBackup: (targetId: string, providers: string[] = [], note = '', background = false) =>
     request<BackupRecord[]>(`/api/targets/${targetId}/backups${background ? '?background=true' : ''}`, {

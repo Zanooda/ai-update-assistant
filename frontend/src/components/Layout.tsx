@@ -2,6 +2,7 @@ import { NavLink, Outlet } from 'react-router-dom';
 import {
   Activity,
   Bot,
+  DatabaseBackup,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -21,6 +22,7 @@ const navItems = [
   { to: '/targets', label: 'Systems & Targets', icon: Server },
   { to: '/vulnerabilities', label: 'CVE Explorer', icon: ShieldAlert },
   { to: '/jobs', label: 'AI Upgrades', icon: Bot },
+  { to: '/backups', label: 'Backups & Snapshots', icon: DatabaseBackup },
   { to: '/credentials', label: 'Credentials Vault', icon: KeyRound },
   { to: '/settings', label: 'Settings & AI', icon: Settings },
 ];

@@ -172,6 +172,16 @@ async def test_delete_backup_api_removes_remote_and_db_record(db_session_factory
         r_list = await client.get("/api/targets/del-bak-target/backups", headers=headers)
         assert len(r_list.json()) == 1
 
+        # Fleet backups listing endpoint returns target_name and supports filters/search
+        r_fleet = await client.get("/api/backups", params={"provider": "host_snapshot", "search": "app-01"}, headers=headers)
+        assert r_fleet.status_code == 200
+        assert len(r_fleet.json()) == 1
+        assert r_fleet.json()[0]["target_name"] == "app-01"
+
+        r_fleet_miss = await client.get("/api/backups", params={"provider": "proxmox"}, headers=headers)
+        assert r_fleet_miss.status_code == 200
+        assert r_fleet_miss.json() == []
+
         r_del = await client.delete("/api/backups/bak-host-1", headers=headers)
         assert r_del.status_code == 200
         assert r_del.json()["ok"] is True

@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { api, getToken, setToken } from './api/client';
 import { Layout } from './components/Layout';
 import { AuthPage } from './pages/AuthPage';
+import { BackupsPage } from './pages/BackupsPage';
 import { CredentialsPage } from './pages/CredentialsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -81,6 +82,7 @@ export function App() {
           <Route path="vulnerabilities" element={<VulnerabilitiesPage />} />
           <Route path="jobs" element={<UpgradeJobsPage />} />
           <Route path="jobs/:jobId" element={<UpgradeConsolePage />} />
+          <Route path="backups" element={<BackupsPage />} />
           <Route path="credentials" element={<CredentialsPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

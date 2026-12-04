@@ -259,6 +259,7 @@ class BackupRecordResponse(BaseModel):
 
     id: str
     target_id: str
+    target_name: str | None = None
     upgrade_job_id: str | None
     provider: str
     status: str

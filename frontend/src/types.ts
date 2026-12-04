@@ -169,6 +169,7 @@ export interface Vulnerability {
 export interface BackupRecord {
   id: string;
   target_id: string;
+  target_name?: string | null;
   upgrade_job_id: string | null;
   provider: string;
   status: string;
