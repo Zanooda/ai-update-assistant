@@ -12,6 +12,7 @@ import re
 import time
 from typing import Any
 
+import httpx
 from openai import AsyncOpenAI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -93,6 +94,7 @@ class ActiveJobHandle:
     paused: bool = False
     resume_event: asyncio.Event = field(default_factory=asyncio.Event)
     aborted: bool = False
+    abort_event: asyncio.Event = field(default_factory=asyncio.Event)
     rollback_requested_backup_id: str | None = None
 
     def __post_init__(self) -> None:
@@ -238,6 +240,23 @@ class AIUpgradeRunner:
         except Exception:
             pass
 
+    async def _await_or_abort(self, coro: Awaitable[Any]) -> Any:
+        """Await an in-flight async call (e.g. LLM request), cancelling it immediately if Abort is triggered."""
+        if self.handle.aborted:
+            if hasattr(coro, "close"):
+                coro.close()  # type: ignore[attr-defined]
+            return None
+        work_task = asyncio.create_task(coro)  # type: ignore[arg-type]
+        abort_task = asyncio.create_task(self.handle.abort_event.wait())
+        done, pending = await asyncio.wait({work_task, abort_task}, return_when=asyncio.FIRST_COMPLETED)
+        for p in pending:
+            p.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        if work_task in done:
+            return work_task.result()
+        return None
+
     async def run(self) -> None:
         async with self.session_factory() as db:
             job = await self._get_job(db)
@@ -254,6 +273,8 @@ class AIUpgradeRunner:
                 client = self._injected_openai_client or AsyncOpenAI(
                     base_url=ai_cfg["base_url"],
                     api_key=ai_cfg["api_key"],
+                    timeout=httpx.Timeout(180.0, connect=15.0, read=180.0, write=30.0),
+                    max_retries=1,
                 )
 
                 # Capture pre-upgrade software & CVE snapshot for before/after diff summary
@@ -298,14 +319,19 @@ class AIUpgradeRunner:
                         if is_obsolete_cleanup
                         else "Generating structured upgrade plan...",
                     )
-                    plan_md = await self._generate_plan(
-                        client,
-                        ai_cfg,
-                        target_context,
-                        vuln_summary,
-                        job,
-                        obsolete_cleanup=is_obsolete_cleanup,
+                    plan_md = await self._await_or_abort(
+                        self._generate_plan(
+                            client,
+                            ai_cfg,
+                            target_context,
+                            vuln_summary,
+                            job,
+                            obsolete_cleanup=is_obsolete_cleanup,
+                        )
                     )
+                    if self.handle.aborted or plan_md is None:
+                        await self._cancel_job(db, job, target.name, "Aborted by operator")
+                        return
                     job.plan_markdown = plan_md
                     await db.commit()
                     await self.hub.emit_event(db, job.id, "plan", {"plan_markdown": plan_md})
@@ -445,13 +471,18 @@ class AIUpgradeRunner:
                         user_msg = self.handle.chat_queue.get_nowait()
                         messages.append({"role": "user", "content": f"[Operator live message]: {user_msg}"})
 
-                    completion = await client.chat.completions.create(
-                        model=ai_cfg["model"],
-                        messages=messages,
-                        tools=AGENT_TOOLS,
-                        tool_choice="auto",
-                        temperature=ai_cfg.get("temperature", 0.1),
+                    completion = await self._await_or_abort(
+                        client.chat.completions.create(
+                            model=ai_cfg["model"],
+                            messages=messages,
+                            tools=AGENT_TOOLS,
+                            tool_choice="auto",
+                            temperature=ai_cfg.get("temperature", 0.1),
+                        )
                     )
+                    if self.handle.aborted or completion is None:
+                        await self._cancel_job(db, job, target.name, "Aborted by operator")
+                        return
                     choice = completion.choices[0]
                     msg = choice.message
 
@@ -1542,6 +1573,7 @@ class AIUpgradeManager:
             handle.resume_event.set()
         elif action == "abort":
             handle.aborted = True
+            handle.abort_event.set()
             handle.resume_event.set()
             handle.approval_decision = ApprovalDecision(approved=False, feedback="Aborted by operator")
             handle.approval_event.set()
