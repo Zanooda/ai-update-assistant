@@ -92,12 +92,18 @@ async def get_dashboard(
         item.target_name = tname
         recent_jobs.append(item)
 
-    recent_scans = [
-        ScanRunResponse.model_validate(s)
-        for s in (
-            await db.execute(select(ScanRun).order_by(ScanRun.started_at.desc()).limit(8))
-        ).scalars().all()
-    ]
+    # Latest scan per target (newest first), so every system appears once.
+    recent_scans: list[ScanRunResponse] = []
+    seen_targets: set[str] = set()
+    for s in (
+        await db.execute(select(ScanRun).order_by(ScanRun.started_at.desc()).limit(500))
+    ).scalars().all():
+        if s.target_id in seen_targets:
+            continue
+        seen_targets.add(s.target_id)
+        recent_scans.append(ScanRunResponse.model_validate(s))
+        if len(recent_scans) == 8:
+            break
 
     return DashboardSummaryResponse(
         targets_total=int(targets_total),
