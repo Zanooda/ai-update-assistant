@@ -12,7 +12,6 @@ import re
 import time
 from typing import Any
 
-import httpx
 from openai import AsyncOpenAI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -273,7 +272,7 @@ class AIUpgradeRunner:
                 client = self._injected_openai_client or AsyncOpenAI(
                     base_url=ai_cfg["base_url"],
                     api_key=ai_cfg["api_key"],
-                    timeout=httpx.Timeout(180.0, connect=15.0, read=180.0, write=30.0),
+                    timeout=180.0,
                     max_retries=1,
                 )
 
