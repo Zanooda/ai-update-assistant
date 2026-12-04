@@ -257,6 +257,7 @@ class SSHTransportManager:
         self._exit_stack: AsyncExitStack | None = None
         self._connections: list[asyncssh.SSHClientConnection] = []
         self.hop_diagnostics: list[HopDiagnosticResult] = []
+        self._sudo_mode: str | None = None  # None | "nopasswd" | "password"
 
     @property
     def target_hop(self) -> SSHHop:
@@ -352,9 +353,27 @@ class SSHTransportManager:
         stdin_data: str | None = None
 
         if sudo and self.target_hop.username != "root":
-            if self.target_hop.sudo_password:
+            sudo_pw = self.target_hop.sudo_password
+            if sudo_pw:
                 exec_cmd = f"sudo -S -p '' bash -lc {shlex.quote(command)}"
-                stdin_data = f"{self.target_hop.sudo_password}\n"
+                stdin_data = f"{sudo_pw}\n"
+            elif self.target_hop.password:
+                # Probe once per session whether NOPASSWD sudo works; if a password is required,
+                # automatically use the saved SSH login password for `sudo -S`.
+                if self._sudo_mode is None:
+                    try:
+                        probe = await asyncio.wait_for(
+                            self.connection.run("sudo -n true", check=False),
+                            timeout=10,
+                        )
+                        self._sudo_mode = "nopasswd" if probe.exit_status == 0 else "password"
+                    except Exception:
+                        self._sudo_mode = "password"
+                if self._sudo_mode == "password":
+                    exec_cmd = f"sudo -S -p '' bash -lc {shlex.quote(command)}"
+                    stdin_data = f"{self.target_hop.password}\n"
+                else:
+                    exec_cmd = f"sudo -n bash -lc {shlex.quote(command)}"
             else:
                 exec_cmd = f"sudo -n bash -lc {shlex.quote(command)}"
 

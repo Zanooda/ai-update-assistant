@@ -179,3 +179,58 @@ async def test_jumphost_chain_resolution_and_cycle_detection(db_session, test_va
             override_jumphost_id="cred-bastion",
             target_name="self-loop",
         )
+
+
+@pytest.mark.asyncio
+async def test_ssh_sudo_falls_back_to_saved_ssh_password():
+    """When sudo_password is unset and sudo -n fails, SSHTransportManager pipes the saved SSH password to sudo -S."""
+    host_key = asyncssh.generate_private_key("ssh-ed25519")
+    received_commands: list[tuple[str, str]] = []
+
+    async def _sudo_process(process: asyncssh.SSHServerProcess) -> None:
+        cmd = process.command or ""
+        if cmd == "sudo -n true":
+            received_commands.append((cmd, ""))
+            process.stderr.write("sudo: a password is required\n")
+            process.exit(1)
+            return
+        stdin_pw = await process.stdin.read()
+        received_commands.append((cmd, stdin_pw))
+        if cmd.startswith("sudo -S -p ''") and stdin_pw.strip() == "loginpass123":
+            process.stdout.write("root\n")
+            process.exit(0)
+        else:
+            process.stderr.write("wrong sudo password\n")
+            process.exit(1)
+
+    server = await asyncssh.create_server(
+        lambda: _TestSSHServer("ubuntu", "loginpass123"),
+        "127.0.0.1",
+        0,
+        server_host_keys=[host_key],
+        process_factory=_sudo_process,
+    )
+    port = server.sockets[0].getsockname()[1]
+
+    try:
+        hop = SSHHop(
+            name="pw-host",
+            host="127.0.0.1",
+            port=port,
+            username="ubuntu",
+            password="loginpass123",
+            sudo_password=None,
+        )
+        async with SSHTransportManager([hop]) as mgr:
+            r1 = await mgr.run("whoami", sudo=True)
+            assert r1.ok
+            assert r1.stdout.strip() == "root"
+
+            # Second sudo command in same session should NOT re-run `sudo -n true`
+            r2 = await mgr.run("id -u", sudo=True)
+            assert r2.ok
+            assert [c for c, _ in received_commands].count("sudo -n true") == 1
+            assert received_commands[-1][1].strip() == "loginpass123"
+    finally:
+        server.close()
+        await server.wait_closed()
