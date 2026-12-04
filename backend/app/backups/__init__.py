@@ -5,6 +5,7 @@ from app.backups.docker_backup import DockerBackupProvider
 from app.backups.host_snapshot import HostSnapshotProvider
 from app.backups.hypervisor import HetznerBackupProvider, ProxmoxBackupProvider
 from app.backups.k8s_backup import KubernetesBackupProvider
+from app.backups.kubevirt import KubeVirtBackupProvider
 
 __all__ = [
     "BackupOutcome",
@@ -13,6 +14,7 @@ __all__ = [
     "DockerBackupProvider",
     "HetznerBackupProvider",
     "HostSnapshotProvider",
+    "KubeVirtBackupProvider",
     "KubernetesBackupProvider",
     "ProxmoxBackupProvider",
     "RestoreOutcome",
