@@ -50,6 +50,9 @@ async def test_proxmox_snapshot_and_rollback(db_session, test_vault):
         mock.post(url__regex=r".*/snapshot/ua-test-1/rollback").mock(
             return_value=httpx.Response(200, json={"data": upid})
         )
+        mock.delete("https://pve.local:8006/api2/json/nodes/pve1/qemu/104/snapshot/ua-test-1").mock(
+            return_value=httpx.Response(200, json={"data": upid})
+        )
 
         async with httpx.AsyncClient() as client:
             outcome = await prov.create_backup(target, db_session, test_vault, tag="ua-test-1", http_client=client)
@@ -64,6 +67,8 @@ async def test_proxmox_snapshot_and_rollback(db_session, test_vault):
             )
             r_outcome = await prov.restore_backup(target, rec, db_session, test_vault, http_client=client)
             assert r_outcome.ok
+            d_outcome = await prov.delete_backup(target, rec, db_session, test_vault, http_client=client)
+            assert d_outcome.ok
 
 
 @pytest.mark.asyncio
@@ -96,6 +101,7 @@ async def test_hetzner_snapshot_and_rebuild(db_session, test_vault):
         mock.post("https://api.hetzner.cloud/v1/servers/987654/actions/rebuild").mock(
             return_value=httpx.Response(201, json={"action": {"id": 88, "status": "running"}})
         )
+        mock.delete("https://api.hetzner.cloud/v1/images/555111").mock(return_value=httpx.Response(204))
 
         async with httpx.AsyncClient() as client:
             outcome = await prov.create_backup(target, db_session, test_vault, tag="ua-hz-1", http_client=client)
@@ -110,3 +116,67 @@ async def test_hetzner_snapshot_and_rebuild(db_session, test_vault):
             )
             r_outcome = await prov.restore_backup(target, rec, db_session, test_vault, http_client=client)
             assert r_outcome.ok
+            d_outcome = await prov.delete_backup(target, rec, db_session, test_vault, http_client=client)
+            assert d_outcome.ok
+
+
+@pytest.mark.asyncio
+async def test_delete_backup_api_removes_remote_and_db_record(db_session_factory, test_settings, test_vault, monkeypatch):
+    """DELETE /api/backups/{id} invokes provider deletion and removes the row from the DB list."""
+    from app.api.deps import get_vault
+    from app.backups.base import RestoreOutcome
+    from app.connectors.base import ConnectorRegistry
+    from app.core.config import get_settings
+    from app.core.database import get_db
+    from app.main import create_app
+    from app.transports.ssh import CommandResult
+
+    executed: list[str] = []
+
+    class DummyConn:
+        async def execute_command(self, cmd: str, **kwargs):
+            executed.append(cmd)
+            return CommandResult(command=cmd, exit_code=0, stdout="", stderr="", duration_ms=1.0)
+
+    monkeypatch.setattr(ConnectorRegistry, "create", lambda *a, **kw: DummyConn())
+
+    async with db_session_factory() as db:
+        t = Target(id="del-bak-target", name="app-01", target_type="linux_ssh", status="online")
+        db.add(t)
+        b1 = BackupRecord(
+            id="bak-host-1",
+            target_id=t.id,
+            provider="host_snapshot",
+            status="created",
+            snapshot_ref="/var/backups/update-assistant/ua-20261204",
+            artifact_path="/var/backups/update-assistant/ua-20261204",
+            metadata_json={"snapshot_type": "tarball"},
+        )
+        db.add(b1)
+        await db.commit()
+
+    app = create_app()
+
+    async def _override_db():
+        async with db_session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_settings] = lambda: test_settings
+    app.dependency_overrides[get_vault] = lambda: test_vault
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        r_setup = await client.post("/api/auth/setup", json={"username": "admin", "password": "strongpassword123"})
+        headers = {"Authorization": f"Bearer {r_setup.json()['access_token']}"}
+
+        r_list = await client.get("/api/targets/del-bak-target/backups", headers=headers)
+        assert len(r_list.json()) == 1
+
+        r_del = await client.delete("/api/backups/bak-host-1", headers=headers)
+        assert r_del.status_code == 200
+        assert r_del.json()["ok"] is True
+        assert r_del.json()["remote_deleted"] is True
+        assert any("rm -rf /var/backups/update-assistant/ua-20261204" in c for c in executed)
+
+        r_list2 = await client.get("/api/targets/del-bak-target/backups", headers=headers)
+        assert r_list2.json() == []

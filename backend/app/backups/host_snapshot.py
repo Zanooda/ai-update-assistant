@@ -136,5 +136,32 @@ ls -lh {shlex.quote(backup_dir)} 2>/dev/null || true
             )
         return RestoreOutcome(ok=False, message="No restorable snapshot or artifact path recorded")
 
+    async def delete_backup(
+        self,
+        target: Target,
+        record: BackupRecord,
+        db: AsyncSession,
+        vault: CredentialVault,
+    ) -> RestoreOutcome:
+        connector = ConnectorRegistry.create(target, db, vault)
+        snap_type = (record.metadata_json or {}).get("snapshot_type", "tarball")
+        cmds: list[str] = []
+        if snap_type == "zfs" and "@" in (record.snapshot_ref or ""):
+            cmds.append(f"zfs destroy {shlex.quote(record.snapshot_ref)} 2>/dev/null || true")
+        elif snap_type == "btrfs" and (record.snapshot_ref or "").startswith("/.snapshots/"):
+            cmds.append(f"btrfs subvolume delete {shlex.quote(record.snapshot_ref)} 2>/dev/null || true")
+        if record.artifact_path and record.artifact_path.startswith("/var/backups/update-assistant/"):
+            cmds.append(f"rm -rf {shlex.quote(record.artifact_path)}")
+        if not cmds:
+            return RestoreOutcome(ok=True, message="No host snapshot or backup directory to clean up.")
+        res = await connector.execute_command(" && ".join(cmds), sudo=True, timeout=120)
+        return RestoreOutcome(
+            ok=res.ok,
+            message=f"Deleted host snapshot/backup ({record.snapshot_ref})"
+            if res.ok
+            else f"Host backup deletion failed: {res.stderr or res.stdout}",
+            details={"stdout": res.stdout, "stderr": res.stderr},
+        )
+
 
 BackupRegistry.register(HostSnapshotProvider())

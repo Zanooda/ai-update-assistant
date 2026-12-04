@@ -114,5 +114,24 @@ PY
             details={"stdout": res.stdout, "stderr": res.stderr},
         )
 
+    async def delete_backup(
+        self,
+        target: Target,
+        record: BackupRecord,
+        db: AsyncSession,
+        vault: CredentialVault,
+    ) -> RestoreOutcome:
+        if not record.artifact_path or not record.artifact_path.startswith("/var/backups/update-assistant/"):
+            return RestoreOutcome(ok=True, message="No Docker backup directory to clean up.")
+        connector = ConnectorRegistry.create(target, db, vault)
+        res = await connector.execute_command(f"rm -rf {shlex.quote(record.artifact_path)}", sudo=True, timeout=60)
+        return RestoreOutcome(
+            ok=res.ok,
+            message=f"Deleted Docker backup directory {record.artifact_path}"
+            if res.ok
+            else f"Docker backup deletion failed: {res.stderr or res.stdout}",
+            details={"stdout": res.stdout, "stderr": res.stderr},
+        )
+
 
 BackupRegistry.register(DockerBackupProvider())

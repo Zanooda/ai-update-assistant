@@ -170,6 +170,11 @@ export const api = {
     request<{ running: boolean }>(`/api/targets/${targetId}/backups/running`),
   restoreBackup: (backupId: string) =>
     request<{ ok: boolean; message: string }>(`/api/backups/${backupId}/restore`, { method: 'POST' }),
+  deleteBackup: (backupId: string, force = false) =>
+    request<{ ok: boolean; remote_deleted: boolean; message: string }>(
+      `/api/backups/${backupId}${force ? '?force=true' : ''}`,
+      { method: 'DELETE' }
+    ),
 
   // AI Upgrade Jobs
   listJobs: (targetId?: string) =>

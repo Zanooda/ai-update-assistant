@@ -205,5 +205,32 @@ class KubeVirtBackupProvider(BaseBackupProvider):
             details={"restore_name": restore, "run_strategy": run_strategy, "running": running},
         )
 
+    async def delete_backup(
+        self,
+        target: Target,
+        record: BackupRecord,
+        db: AsyncSession,
+        vault: CredentialVault,
+    ) -> RestoreOutcome:
+        meta = record.metadata_json or {}
+        ns, snap = meta.get("namespace"), meta.get("snapshot_name")
+        if not (ns and snap):
+            return RestoreOutcome(ok=True, message="No KubeVirt snapshot metadata recorded; removing record only.")
+        transport = await self._transport(target, db, vault)
+        if transport is None:
+            return RestoreOutcome(ok=False, message="Linked kubeconfig credential for the VM's cluster not found")
+        q = shlex.quote
+        async with transport as k:
+            res = await k.run_shell(
+                f"kubectl -n {q(str(ns))} delete vmsnapshot/{q(str(snap))} --ignore-not-found",
+                timeout=60,
+            )
+        if res.exit_code != 0:
+            return RestoreOutcome(
+                ok=False,
+                message=f"Failed to delete KubeVirt snapshot {ns}/{snap}: {(res.stderr or res.stdout).strip()[:300]}",
+            )
+        return RestoreOutcome(ok=True, message=f"Deleted KubeVirt snapshot {ns}/{snap}")
+
 
 BackupRegistry.register(KubeVirtBackupProvider())

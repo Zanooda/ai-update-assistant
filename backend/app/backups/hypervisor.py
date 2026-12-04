@@ -145,6 +145,49 @@ class ProxmoxBackupProvider(BaseBackupProvider):
             if owns:
                 await client.aclose()
 
+    async def delete_backup(
+        self,
+        target: Target,
+        record: BackupRecord,
+        db: AsyncSession,
+        vault: CredentialVault,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> RestoreOutcome:
+        loaded = await _load_hypervisor_cred(target, db, vault, "hypervisor_proxmox")
+        if not loaded:
+            return RestoreOutcome(ok=False, message="Linked Proxmox credential not found")
+        _, secret = loaded
+        meta = record.metadata_json or {}
+        api_url = str(secret.get("api_url", "")).rstrip("/")
+        headers = {"Authorization": f"PVEAPIToken={secret.get('token_id')}={secret.get('token_secret')}"}
+        verify_ssl = bool(secret.get("verify_ssl", False))
+        node, vm_type, vmid, snapname = meta.get("node"), meta.get("vm_type", "qemu"), meta.get("vmid"), meta.get("snapname")
+        if not (node and vmid and snapname):
+            return RestoreOutcome(ok=True, message="No Proxmox snapshot metadata recorded; removing record only.")
+
+        owns = http_client is None
+        client = http_client or httpx.AsyncClient(verify=verify_ssl, timeout=30.0)
+        try:
+            url = f"{api_url}/api2/json/nodes/{node}/{vm_type}/{vmid}/snapshot/{snapname}"
+            resp = await client.delete(url, headers=headers)
+            if resp.status_code == 404 or "does not exist" in resp.text.lower():
+                return RestoreOutcome(ok=True, message=f"Proxmox snapshot '{snapname}' already removed.")
+            resp.raise_for_status()
+            upid = resp.json().get("data")
+            if isinstance(upid, str) and upid.startswith("UPID:"):
+                await self._wait_for_task(client, api_url, str(node), upid, headers)
+            return RestoreOutcome(
+                ok=True,
+                message=f"Deleted Proxmox snapshot '{snapname}' on {node}/{vm_type}/{vmid}",
+                details={"upid": upid},
+            )
+        except Exception as exc:
+            return RestoreOutcome(ok=False, message=f"Proxmox snapshot deletion failed: {exc}")
+        finally:
+            if owns:
+                await client.aclose()
+
     async def _wait_for_task(
         self,
         client: httpx.AsyncClient,
@@ -287,6 +330,39 @@ class HetznerBackupProvider(BaseBackupProvider):
             )
         except Exception as exc:
             return RestoreOutcome(ok=False, message=f"Hetzner rebuild failed: {exc}")
+        finally:
+            if owns:
+                await client.aclose()
+
+    async def delete_backup(
+        self,
+        target: Target,
+        record: BackupRecord,
+        db: AsyncSession,
+        vault: CredentialVault,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> RestoreOutcome:
+        loaded = await _load_hypervisor_cred(target, db, vault, "hypervisor_hetzner")
+        if not loaded:
+            return RestoreOutcome(ok=False, message="Linked Hetzner credential not found")
+        _, secret = loaded
+        meta = record.metadata_json or {}
+        image_id = meta.get("image_id")
+        if not image_id:
+            return RestoreOutcome(ok=True, message="No Hetzner image_id recorded; removing record only.")
+        headers = {"Authorization": f"Bearer {secret.get('api_token')}", "Content-Type": "application/json"}
+
+        owns = http_client is None
+        client = http_client or httpx.AsyncClient(timeout=30.0)
+        try:
+            resp = await client.delete(f"https://api.hetzner.cloud/v1/images/{image_id}", headers=headers)
+            if resp.status_code == 404:
+                return RestoreOutcome(ok=True, message=f"Hetzner snapshot {image_id} already removed.")
+            resp.raise_for_status()
+            return RestoreOutcome(ok=True, message=f"Deleted Hetzner snapshot image {image_id}")
+        except Exception as exc:
+            return RestoreOutcome(ok=False, message=f"Hetzner snapshot deletion failed: {exc}")
         finally:
             if owns:
                 await client.aclose()

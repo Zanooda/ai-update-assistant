@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 import shlex
+import shutil
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -257,6 +258,57 @@ class KubernetesBackupProvider(BaseBackupProvider):
             ok=not any_error,
             message="Kubernetes/Helm rollback completed" if not any_error else "Some Kubernetes rollback steps failed",
             details={"steps": results},
+        )
+
+    async def delete_backup(
+        self,
+        target: Target,
+        record: BackupRecord,
+        db: AsyncSession,
+        vault: CredentialVault,
+    ) -> RestoreOutcome:
+        notes: list[str] = []
+        # 1. Remove local exported manifests/values directory if inside data_dir/backups
+        if record.artifact_path:
+            try:
+                backups_base = (get_settings().data_dir / "backups").resolve()
+                art = Path(record.artifact_path).resolve()
+                if art.is_relative_to(backups_base) and art != backups_base and art.exists():
+                    shutil.rmtree(art, ignore_errors=True)
+                    notes.append(f"Removed local backup archive {art.name}")
+            except Exception:
+                pass
+
+        # 2. Delete Velero / OADP Backup (via DeleteBackupRequest so object-storage data is also purged)
+        meta = record.metadata_json or {}
+        velero_name = meta.get("velero_backup")
+        velero_ns = str(meta.get("velero_namespace") or "velero")
+        if velero_name:
+            connector = ConnectorRegistry.create(target, db, vault)
+            dbr_name = _dns_label(f"del-{velero_name}")
+            dbr_manifest = json.dumps(
+                {
+                    "apiVersion": "velero.io/v1",
+                    "kind": "DeleteBackupRequest",
+                    "metadata": {"name": dbr_name, "namespace": velero_ns},
+                    "spec": {"backupName": str(velero_name)},
+                }
+            )
+            res = await connector.execute_command(
+                f"printf %s {shlex.quote(dbr_manifest)} | kubectl apply -f -",
+                timeout=45,
+            )
+            if not res.ok:
+                return RestoreOutcome(
+                    ok=False,
+                    message=f"Failed to request deletion of Velero backup '{velero_ns}/{velero_name}': {res.stderr or res.stdout}",
+                    details={"stdout": res.stdout, "stderr": res.stderr},
+                )
+            notes.append(f"Requested Velero/OADP deletion of {velero_ns}/{velero_name}")
+
+        return RestoreOutcome(
+            ok=True,
+            message="; ".join(notes) if notes else "Kubernetes backup cleaned up.",
         )
 
 

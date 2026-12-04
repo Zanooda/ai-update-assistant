@@ -12,6 +12,7 @@ import {
   Send,
   Square,
   Terminal,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
@@ -666,15 +667,36 @@ export function UpgradeConsolePage() {
                       <StatusBadge status={b.status} />
                     </div>
                     <div className="font-mono text-[11px] text-slate-700 break-all">{b.snapshot_ref}</div>
-                    {b.status === 'created' && (
+                    <div className="flex items-center gap-1.5 mt-1">
+                      {b.status === 'created' && (
+                        <button
+                          onClick={() => handleControl('rollback', b.id)}
+                          className="flex-1 py-1.5 px-2.5 rounded-md bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-900 border border-amber-300 flex items-center justify-center gap-1.5"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Rollback
+                        </button>
+                      )}
                       <button
-                        onClick={() => handleControl('rollback', b.id)}
-                        className="mt-1 w-full py-1.5 px-2.5 rounded-md bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-900 border border-amber-300 flex items-center justify-center gap-1.5"
+                        onClick={async () => {
+                          if (!confirm(`Delete backup "${b.snapshot_ref}" (${b.provider}) and remove it from the list?`)) return;
+                          try {
+                            await api.deleteBackup(b.id);
+                            setBackups((prev) => prev.filter((x) => x.id !== b.id));
+                          } catch (err: any) {
+                            if (confirm(`Remote deletion failed:\n${err.message}\n\nForce-remove this record from the list anyway?`)) {
+                              await api.deleteBackup(b.id, true);
+                              setBackups((prev) => prev.filter((x) => x.id !== b.id));
+                            }
+                          }
+                        }}
+                        title="Delete snapshot/backup"
+                        className="py-1.5 px-2.5 rounded-md bg-white hover:bg-red-50 text-[11px] font-medium text-red-700 border border-red-200 flex items-center justify-center gap-1"
                       >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        Rollback to this Snapshot
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete
                       </button>
-                    )}
+                    </div>
                   </div>
                 ))}
               </div>

@@ -7,6 +7,7 @@ import {
   PackageSearch,
   RotateCcw,
   ShieldAlert,
+  Trash2,
   Wrench,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -276,6 +277,32 @@ export function TargetDetailPage() {
       await loadAll();
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleDeleteBackup = async (b: BackupRecord) => {
+    if (!confirm(`Delete backup "${b.snapshot_ref}" (${b.provider}) and remove it from the list?`)) return;
+    setBusy(`delete-backup:${b.id}`);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.deleteBackup(b.id);
+      setNotice(res.message || 'Backup deleted.');
+      await loadAll();
+    } catch (err: any) {
+      if (confirm(`Remote deletion failed:\n${err.message}\n\nForce-remove this record from the list anyway?`)) {
+        try {
+          const res = await api.deleteBackup(b.id, true);
+          setNotice(res.message || 'Backup record removed.');
+          await loadAll();
+        } catch (err2: any) {
+          setError(err2.message);
+        }
+      } else {
+        setError(err.message);
+      }
     } finally {
       setBusy('');
     }
@@ -1032,16 +1059,27 @@ export function TargetDetailPage() {
                   )}
                   {b.error_message && <div className="text-xs text-red-600">{b.error_message}</div>}
                 </div>
-                {b.status === 'created' && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {b.status === 'created' && (
+                    <button
+                      onClick={() => handleRestore(b.id)}
+                      disabled={busy !== ''}
+                      className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-xs font-medium text-amber-900 border border-amber-300 flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Restore
+                    </button>
+                  )}
                   <button
-                    onClick={() => handleRestore(b.id)}
+                    onClick={() => handleDeleteBackup(b)}
                     disabled={busy !== ''}
-                    className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-xs font-medium text-amber-900 border border-amber-300 flex items-center gap-1.5"
+                    title="Delete snapshot/backup and remove from list"
+                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-red-50 text-xs font-medium text-red-700 border border-red-200 flex items-center gap-1.5 disabled:opacity-50"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Restore
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {busy === `delete-backup:${b.id}` ? 'Deleting...' : 'Delete'}
                   </button>
-                )}
+                </div>
               </div>
             ))
           )}

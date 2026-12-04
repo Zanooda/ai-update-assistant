@@ -120,3 +120,45 @@ async def restore_backup(
         rec.restored_at = datetime.now(timezone.utc)
         await db.commit()
     return {"ok": outcome.ok, "message": outcome.message, "details": outcome.details}
+
+
+@router.delete("/backups/{backup_id}")
+async def delete_backup(
+    backup_id: str,
+    force: bool = False,
+    db: AsyncSession = Depends(get_db),
+    vault: CredentialVault = Depends(get_vault),
+    _: User = Depends(get_current_user),
+) -> dict:
+    rec = (await db.execute(select(BackupRecord).where(BackupRecord.id == backup_id))).scalar_one_or_none()
+    if not rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Backup record not found")
+
+    target = (await db.execute(select(Target).where(Target.id == rec.target_id))).scalar_one_or_none()
+    msg = "Backup record removed."
+    remote_deleted = False
+
+    if target and rec.status != "failed":
+        try:
+            provider = BackupRegistry.get(rec.provider)
+            outcome = await provider.delete_backup(target, rec, db, vault)
+            if not outcome.ok and not force:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=outcome.message or "Failed to delete remote backup/snapshot",
+                )
+            remote_deleted = outcome.ok
+            msg = outcome.message if outcome.ok else f"Removed record locally (remote cleanup warning: {outcome.message})"
+        except HTTPException:
+            raise
+        except Exception as exc:
+            if not force:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Remote backup deletion failed: {exc}",
+                ) from exc
+            msg = f"Removed record locally (remote cleanup warning: {exc})"
+
+    await db.delete(rec)
+    await db.commit()
+    return {"ok": True, "remote_deleted": remote_deleted, "message": msg}

@@ -60,6 +60,16 @@ class BaseBackupProvider(ABC):
     ) -> RestoreOutcome:
         """Restore a previously recorded backup or snapshot."""
 
+    async def delete_backup(
+        self,
+        target: Target,
+        record: BackupRecord,
+        db: AsyncSession,
+        vault: CredentialVault,
+    ) -> RestoreOutcome:
+        """Delete a previously created backup or snapshot from its remote/local storage."""
+        return RestoreOutcome(ok=True, message=f"Removed backup record for provider {self.provider_name}")
+
 
 class BackupRegistry:
     _providers: dict[str, BaseBackupProvider] = {}
