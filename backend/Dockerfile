@@ -24,10 +24,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && pip install --no-cache-dir uv \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml ./
+COPY pyproject.toml uv.lock ./
+# Install the exact versions from uv.lock; resolving from pyproject.toml alone picks up
+# new upstream releases on every build (e.g. FastAPI vs. OpenTelemetry API mismatches).
+RUN uv export --frozen --no-dev --no-emit-project --no-hashes -o /tmp/requirements.txt \
+    && uv pip install --system --no-cache -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
 COPY app ./app
-
-RUN uv pip install --system --no-cache .
+RUN uv pip install --system --no-cache --no-deps .
 
 RUN mkdir -p /data
 VOLUME ["/data"]
