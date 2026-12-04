@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from app.connectors.docker_host import parse_docker_inventory
 from app.connectors.kubernetes import parse_helm_releases, parse_k8s_workloads
 from app.connectors.linux_ssh import (
@@ -171,3 +173,80 @@ def test_k8s_helm_and_manual_workloads_parsing():
     standalone = next(w for w in enriched if w.metadata["kind"] == "Pod")
     assert standalone.metadata["namespace"] == "ops"
     assert standalone.metadata["pod_names"] == ["debug-standalone"]
+
+
+@pytest.mark.asyncio
+async def test_docker_host_connector_falls_back_to_sudo_on_socket_permission_denied(monkeypatch):
+    """When the SSH user isn't in the docker group, DockerHostConnector automatically retries with sudo=True."""
+    from types import SimpleNamespace
+
+    from app.connectors import docker_host as dh
+    from app.transports.ssh import CommandResult
+
+    calls: list[tuple[str, bool]] = []
+
+    class FakeSSH:
+        def __init__(self, hops):
+            self.hop_diagnostics = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def run(self, command: str, timeout: int = 20, sudo: bool = False, **kwargs):
+            calls.append((command, sudo))
+            if not sudo:
+                return CommandResult(
+                    command=command,
+                    exit_code=1,
+                    stdout="",
+                    stderr="permission denied while trying to connect to the docker API at unix:///var/run/docker.sock",
+                    duration_ms=1.0,
+                )
+            if "docker version" in command:
+                return CommandResult(command=command, exit_code=0, stdout="27.3.1\n", stderr="", duration_ms=1.0)
+            if "docker info" in command:
+                return CommandResult(
+                    command=command,
+                    exit_code=0,
+                    stdout=json.dumps({"Name": "docker-01", "ServerVersion": "27.3.1", "OperatingSystem": "Ubuntu 24.04", "ContainersRunning": 1}),
+                    stderr="",
+                    duration_ms=1.0,
+                )
+            if "docker ps -aq" in command:
+                return CommandResult(command=command, exit_code=0, stdout="abc123def456\n", stderr="", duration_ms=1.0)
+            if "docker inspect" in command:
+                return CommandResult(
+                    command=command,
+                    exit_code=0,
+                    stdout=json.dumps([{"Id": "abc123def456", "Name": "/web", "Config": {"Image": "nginx:1.27"}, "State": {"Status": "running", "Running": True}}]),
+                    stderr="",
+                    duration_ms=1.0,
+                )
+            if "docker compose ls" in command:
+                return CommandResult(command=command, exit_code=0, stdout="[]", stderr="", duration_ms=1.0)
+            return CommandResult(command=command, exit_code=0, stdout="", stderr="", duration_ms=1.0)
+
+    async def _noop_enrich(items):
+        return None
+
+    monkeypatch.setattr(dh, "SSHTransportManager", FakeSSH)
+    monkeypatch.setattr(dh, "enrich_container_image_updates", _noop_enrich)
+
+    target = SimpleNamespace(name="docker-01", connection_config_json={}, credential_id="c1", jumphost_credential_id=None, os_info_json={})
+    conn = dh.DockerHostConnector(target=target, db=None, vault=None)
+
+    async def _fake_hops():
+        return [SimpleNamespace(host="10.0.0.5")]
+
+    monkeypatch.setattr(conn, "_resolve_hops", _fake_hops)
+
+    snap = await conn.collect_inventory()
+    assert snap.os_info["docker_version"] == "27.3.1"
+    assert snap.os_info["docker_requires_sudo"] is True
+    assert len(snap.items) == 1
+    assert snap.items[0].name == "nginx"
+    assert snap.items[0].version == "1.27"
+    assert any(cmd == "docker ps -aq" and sudo is True for cmd, sudo in calls)

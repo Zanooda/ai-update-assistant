@@ -129,6 +129,17 @@ class DockerHostConnector(BaseConnector):
             raise ValueError("No SSH credential assigned to this Docker target — edit the target and select an SSH credential.")
         return hops
 
+    async def _detect_docker_sudo(self, ssh: SSHTransportManager) -> tuple[bool, CommandResult]:
+        """Detect whether `docker` works directly or requires `sudo` on this host."""
+        res = await ssh.run("docker version --format '{{.Server.Version}}'", timeout=20, sudo=False)
+        if res.ok and res.stdout.strip():
+            return False, res
+        sudo_res = await ssh.run("docker version --format '{{.Server.Version}}'", timeout=20, sudo=True)
+        if sudo_res.ok and sudo_res.stdout.strip():
+            return True, sudo_res
+        # Return whichever error is more informative (prefer direct permission error if sudo also failed)
+        return False, res if (res.stderr or res.stdout) else sudo_res
+
     async def test_connection(self) -> ConnectionCheckResult:
         t0 = time.perf_counter()
         try:
@@ -139,27 +150,28 @@ class DockerHostConnector(BaseConnector):
         mgr = SSHTransportManager(hops)
         try:
             async with mgr:
-                res = await mgr.run(
-                    "docker version --format '{{.Server.Version}}' && docker compose version --short 2>/dev/null || true",
-                    timeout=20,
-                )
+                use_sudo, ver_res = await self._detect_docker_sudo(mgr)
                 latency = round((time.perf_counter() - t0) * 1000, 1)
-                if not res.ok:
+                if not ver_res.ok or not ver_res.stdout.strip():
                     return ConnectionCheckResult(
                         ok=False,
-                        message=f"SSH succeeded but docker daemon unreachable: {res.stderr or res.stdout}",
+                        message=f"SSH succeeded but docker daemon unreachable: {(ver_res.stderr or ver_res.stdout).strip()}",
                         latency_ms=latency,
                         hops=mgr.hop_diagnostics,
                     )
-                lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+                docker_ver = ver_res.stdout.strip().splitlines()[0]
+                comp_res = await mgr.run("docker compose version --short 2>/dev/null || true", timeout=15, sudo=use_sudo)
+                compose_ver = comp_res.stdout.strip().splitlines()[0] if comp_res.stdout.strip() else ""
+                sudo_note = " (via sudo)" if use_sudo else ""
                 return ConnectionCheckResult(
                     ok=True,
-                    message=f"Connected to Docker {lines[0] if lines else ''} via {len(hops)} hop(s)",
+                    message=f"Connected to Docker {docker_ver}{sudo_note} via {len(hops)} hop(s)",
                     latency_ms=latency,
                     hops=mgr.hop_diagnostics,
                     details={
-                        "docker_version": lines[0] if lines else "",
-                        "compose_version": lines[1] if len(lines) > 1 else "",
+                        "docker_version": docker_ver,
+                        "compose_version": compose_ver,
+                        "docker_requires_sudo": use_sudo,
                         "hop_count": len(hops),
                     },
                 )
@@ -175,9 +187,16 @@ class DockerHostConnector(BaseConnector):
     async def collect_inventory(self) -> InventorySnapshot:
         hops = await self._resolve_hops()
         async with SSHTransportManager(hops) as ssh:
+            use_sudo, ver_res = await self._detect_docker_sudo(ssh)
+            if not ver_res.ok or not ver_res.stdout.strip():
+                raise RuntimeError(
+                    f"Docker daemon unreachable on {self.target.name}: {(ver_res.stderr or ver_res.stdout).strip()}"
+                )
+
             info_res = await ssh.run(
                 "docker info --format '{{json .}}' 2>/dev/null || true",
                 timeout=20,
+                sudo=use_sudo,
             )
             docker_info: dict[str, Any] = {}
             try:
@@ -189,20 +208,25 @@ class DockerHostConnector(BaseConnector):
                     "kernel": raw_info.get("KernelVersion", ""),
                     "containers_running": raw_info.get("ContainersRunning", 0),
                     "containers_stopped": raw_info.get("ContainersStopped", 0),
+                    "docker_requires_sudo": use_sudo,
                     "pretty_name": f"Docker {raw_info.get('ServerVersion', '')} on {raw_info.get('OperatingSystem', 'Linux')}",
                 }
             except Exception:
-                docker_info = {"pretty_name": "Docker Host"}
+                docker_info = {"pretty_name": "Docker Host", "docker_requires_sudo": use_sudo}
 
-            ids_res = await ssh.run("docker ps -aq", timeout=20)
+            ids_res = await ssh.run("docker ps -aq", timeout=20, sudo=use_sudo)
             cids = [ln.strip() for ln in ids_res.stdout.splitlines() if ln.strip()]
             containers_raw = "[]"
             if cids:
-                insp_res = await ssh.run(f"docker inspect {' '.join(cids)}", timeout=45)
+                insp_res = await ssh.run(f"docker inspect {' '.join(cids)}", timeout=45, sudo=use_sudo)
                 if insp_res.ok:
                     containers_raw = insp_res.stdout
 
-            compose_res = await ssh.run("docker compose ls --format json 2>/dev/null || echo '[]'", timeout=20)
+            compose_res = await ssh.run(
+                "docker compose ls --format json 2>/dev/null || echo '[]'",
+                timeout=20,
+                sudo=use_sudo,
+            )
             items = parse_docker_inventory(containers_raw, compose_res.stdout)
             await enrich_container_image_updates(items)
             return InventorySnapshot(os_info=docker_info, items=items)
@@ -234,9 +258,11 @@ class DockerHostConnector(BaseConnector):
         checks: list[dict[str, Any]] = []
         all_ok = True
         async with SSHTransportManager(hops) as ssh:
+            use_sudo, _ = await self._detect_docker_sudo(ssh)
             res = await ssh.run(
                 "docker ps -a --format '{{.Names}}\\t{{.Status}}' 2>/dev/null",
                 timeout=20,
+                sudo=use_sudo,
             )
             for line in res.stdout.splitlines():
                 parts = line.split("\t")
@@ -262,10 +288,15 @@ class DockerHostConnector(BaseConnector):
 
     def build_agent_context(self) -> str:
         info = self.target.os_info_json or {}
+        sudo_tip = (
+            " NOTE: The SSH user requires `sudo=true` to access the Docker daemon socket on this host."
+            if info.get("docker_requires_sudo")
+            else ""
+        )
         return (
             f"Target '{self.target.name}' (type: docker_host)\n"
             f"Docker Engine: {info.get('docker_version', 'unknown')} on {info.get('os', 'Linux')}\n"
             f"Containers running: {info.get('containers_running', '?')} | stopped: {info.get('containers_stopped', '?')}\n"
             f"Tip: For Compose-managed services, update image tags in the compose file and run `docker compose pull && docker compose up -d`. "
-            f"Always check `docker ps` and `docker logs --tail 50 <container>` after restarting."
+            f"Always check `docker ps` and `docker logs --tail 50 <container>` after restarting.{sudo_tip}"
         )
