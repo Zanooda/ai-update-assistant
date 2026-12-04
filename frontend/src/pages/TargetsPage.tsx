@@ -148,7 +148,11 @@ export function TargetsPage() {
   const handleSaveTarget = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const connection_config: Record<string, any> = {};
+    // Keep settings the form does not manage (e.g. velero_fs_backup); only the fields below are rewritten.
+    const formConnKeys = ['host', 'port', 'username', 'k8s_mode', 'bastion_kubeconfig_path'];
+    const connection_config: Record<string, any> = Object.fromEntries(
+      Object.entries(editingTarget?.connection_config_json || {}).filter(([k]) => !formConnKeys.includes(k))
+    );
     if (targetType === 'linux_ssh' || targetType === 'docker_host') {
       if (host.trim()) connection_config.host = host.trim();
       if (port.trim()) connection_config.port = Number(port) || 22;
@@ -164,6 +168,11 @@ export function TargetsPage() {
       hypervisor_config = { provider: 'proxmox', node: pveNode, vmid: pveVmid, vm_type: pveVmType };
     } else if (selectedHyperCred?.kind === 'hypervisor_hetzner') {
       hypervisor_config = { provider: 'hetzner', server_id: hetznerServerId };
+    }
+    // Keep extra provider settings (e.g. timeout_sec) when the provider stays the same.
+    const prevHyper = editingTarget?.hypervisor_config_json || {};
+    if (hypervisor_config.provider && prevHyper.provider === hypervisor_config.provider) {
+      hypervisor_config = { ...prevHyper, ...hypervisor_config };
     }
 
     const parsedTags = tags
