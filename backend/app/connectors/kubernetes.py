@@ -278,19 +278,24 @@ class KubernetesConnector(BaseConnector):
             helm_items = parse_helm_releases(helm_res.stdout)
             try:
                 repo_charts = json.loads(helm_search_res.stdout or "[]")
-                latest_by_chart: dict[str, str] = {}
+                latest_by_chart: dict[str, tuple[str, str]] = {}
                 if isinstance(repo_charts, list):
                     for ch in repo_charts:
                         cname = str(ch.get("name", "")).rsplit("/", 1)[-1]
                         cver = str(ch.get("version", ""))
+                        app_ver = str(ch.get("app_version", ""))
                         if cname and cver and cname not in latest_by_chart:
-                            latest_by_chart[cname] = cver
+                            latest_by_chart[cname] = (cver, app_ver)
                 for hi in helm_items:
                     cname = hi.metadata.get("chart_name", "")
                     cur_cver = hi.metadata.get("chart_version", "")
-                    latest_cver = latest_by_chart.get(cname)
-                    if latest_cver and cur_cver and latest_cver != cur_cver:
-                        hi.available_version = latest_cver
+                    entry = latest_by_chart.get(cname)
+                    if entry:
+                        latest_cver, latest_app_ver = entry
+                        if latest_cver and cur_cver and latest_cver != cur_cver:
+                            hi.available_version = latest_cver
+                            if latest_app_ver:
+                                hi.metadata["available_app_version"] = latest_app_ver
             except Exception:
                 pass
 

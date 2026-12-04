@@ -37,6 +37,11 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -389,6 +394,16 @@ class AppSettingsUpdate(BaseModel):
     schedule: ScheduleSettingsPayload | None = None
     telegram: TelegramSettingsPayload | None = None
     default_autonomy_mode: AutonomyMode | None = None
+
+
+class AppBackupExportRequest(BaseModel):
+    passphrase: str = Field(min_length=8, max_length=256)
+
+
+class AppBackupRestoreRequest(BaseModel):
+    passphrase: str = Field(min_length=1, max_length=256)
+    mode: Literal["merge", "replace"] = "merge"
+    backup: dict[str, Any]
 
 
 class DashboardSummaryResponse(BaseModel):

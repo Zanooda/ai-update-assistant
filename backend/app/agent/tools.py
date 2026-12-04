@@ -128,19 +128,75 @@ AGENT_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "ask_user",
+            "name": "search_vendor_docs",
             "description": (
-                "Pause and ask the human operator a direct question when encountering an ambiguous breaking change, "
-                "downtime decision, or unexpected configuration conflict."
+                "Search the public internet for official vendor upgrade guides, migration notes, Helm chart changelogs, "
+                "or breaking-change advisories (runs from Update Assistant, not on the target server). Use this before "
+                "performing major or multi-minor version jumps (e.g. Harbor, cert-manager, PostgreSQL, MariaDB, ingress-nginx) "
+                "to check whether intermediate upgrades or manual migration steps are required."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "question": {"type": "string", "description": "Clear question for the operator."},
+                    "query": {
+                        "type": "string",
+                        "description": "Search query, e.g. 'Harbor upgrade 2.11 to 2.15 migration guide' or 'cert-manager 1.20 to 1.21 breaking changes'.",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_vendor_docs",
+            "description": (
+                "Fetch and read a public vendor documentation page, changelog, UPGRADING.md, or GitHub Releases API URL "
+                "(e.g. https://api.github.com/repos/goharbor/harbor/releases) to verify exact migration steps, CRD updates, "
+                "or breaking Helm value changes before upgrading."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "Public http(s) URL to read (private/internal IPs are blocked).",
+                    },
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ask_user",
+            "description": (
+                "Pause and ask the human operator a structured question when encountering an ambiguous breaking change, "
+                "downtime/reboot decision, Helm-chart vs container-image version mismatch, or multi-item selection. "
+                "Choose `single_select` when the operator should pick one option, `multi_select` when they can select "
+                "multiple options (e.g. which workloads/packages to upgrade), or `free_text` for open-ended input."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "description": "Clear question (Markdown supported) for the operator."},
+                    "question_type": {
+                        "type": "string",
+                        "enum": ["single_select", "multi_select", "free_text"],
+                        "description": "UI presentation style: single_select (pick one), multi_select (checkboxes, pick any subset), or free_text.",
+                        "default": "single_select",
+                    },
                     "suggested_options": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Optional suggested answers.",
+                        "description": "Choice labels for single_select or multi_select questions (keep concise, <= 60 chars each).",
+                    },
+                    "allow_custom": {
+                        "type": "boolean",
+                        "description": "Whether the operator may also type a custom reply alongside options (default true).",
+                        "default": True,
                     },
                 },
                 "required": ["question"],

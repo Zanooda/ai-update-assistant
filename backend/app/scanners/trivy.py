@@ -335,7 +335,11 @@ class TrivyScanner:
         *,
         db: AsyncSession | None = None,
     ) -> dict[str, str]:
-        """Return `{image_ref: available_tag_or_chart}` for images that actually have a newer upstream release."""
+        """Return `{image_ref: available_tag_or_chart}` for images that actually have a newer upstream release.
+
+        For Helm-managed workloads, prefers the managing Helm chart's available version/appVersion
+        over raw container registry tags (since Helm chart releases sometimes lag behind Docker Hub).
+        """
         # Map Helm releases with available chart updates (by (namespace, release) and release name)
         helm_updates: dict[tuple[str, str], str] = {}
         helm_updates_by_name: dict[str, str] = {}
@@ -344,13 +348,26 @@ class TrivyScanner:
                 meta = it.metadata_json or {}
                 ns = str(meta.get("namespace") or "")
                 rel = str(meta.get("release_name") or "")
+                app_ver = str(meta.get("available_app_version") or "").strip()
+                label = f"chart {it.available_version} (app {app_ver})" if app_ver else f"chart {it.available_version}"
                 if rel:
-                    helm_updates[(ns, rel)] = it.available_version
-                    helm_updates_by_name[rel] = it.available_version
+                    helm_updates[(ns, rel)] = label
+                    helm_updates_by_name[rel] = label
 
         resolved: dict[str, str] = {}
         needs_lookup: list[tuple[str, SoftwareItem]] = []
         for ref, item in selected:
+            meta = item.metadata_json or {}
+            # 1. For Helm-managed workloads, prefer the managing Helm chart's published update first!
+            if meta.get("managed_by") == "helm":
+                rel = str(meta.get("helm_release") or "")
+                ns = str(meta.get("namespace") or "")
+                chart_label = helm_updates.get((ns, rel)) or helm_updates_by_name.get(rel)
+                if chart_label:
+                    resolved[ref] = chart_label
+                    continue
+
+            # 2. Otherwise use container registry tag update (manual workloads or Helm releases without local repo)
             if item.available_version:
                 resolved[ref] = item.available_version
             elif item.version and parse_semver_tag(item.version) is not None:
@@ -413,15 +430,15 @@ class TrivyScanner:
             if db is not None and updated_items:
                 await db.commit()
 
-        # Fallback to managing Helm chart update if the image itself has no newer semver tag
+        # Fallback to managing Helm chart update for non-explicitly-tagged Helm workloads
         for ref, item in selected:
             if ref in resolved:
                 continue
             meta = item.metadata_json or {}
             rel = str(meta.get("helm_release") or "")
             ns = str(meta.get("namespace") or "")
-            chart_ver = helm_updates.get((ns, rel)) or helm_updates_by_name.get(rel)
-            if chart_ver:
-                resolved[ref] = f"chart {chart_ver}"
+            chart_label = helm_updates.get((ns, rel)) or helm_updates_by_name.get(rel)
+            if chart_label:
+                resolved[ref] = chart_label
 
         return resolved

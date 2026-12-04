@@ -523,3 +523,258 @@ async def test_reboot_disconnect_waits_for_reconnect_and_completes(db_session_fa
         j = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == job_id))).scalar_one()
         assert j.status == "completed"
         assert "Rebooted and verified cleanly" in j.summary
+
+
+@pytest.mark.asyncio
+async def test_telegram_multi_select_question_toggle_and_submit(test_settings, test_vault):
+    bot = TelegramBotService()
+    job_id = "aaaa1111-2222-3333-4444-555566667777"
+    captured: list[dict] = []
+
+    async def _fake_chunked(**kwargs):
+        captured.append(kwargs)
+        return []
+
+    with patch.object(bot, "broadcast_chunked", side_effect=_fake_chunked):
+        await bot.handle_job_event(
+            "approval_needed",
+            {
+                "job_id": job_id,
+                "target_name": "k8s-prod",
+                "action": {
+                    "kind": "agent_question",
+                    "description": "Which workloads should I upgrade?",
+                    "question_type": "multi_select",
+                    "options": ["Upgrade Harbor chart", "Upgrade Vaultwarden", "Upgrade Cert-Manager"],
+                },
+            },
+        )
+
+    assert len(captured) == 1
+    kb = captured[0]["reply_markup"]["inline_keyboard"]
+    # 3 toggle rows + 1 submit row
+    assert len(kb) == 4
+    cb0 = kb[0][0]["callback_data"]
+    cb2 = kb[2][0]["callback_data"]
+    cb_submit = kb[3][0]["callback_data"]
+    assert cb0.startswith("mst:") and cb_submit.startswith("mss:")
+
+    # Toggle options 0 and 2
+    toast1, txt1, kb1 = await bot._handle_callback(cb0, test_settings, test_vault)
+    assert toast1 == "1 selected" and txt1 is None and kb1 is not None
+    assert kb1["inline_keyboard"][0][0]["text"].startswith("☑️")
+
+    toast2, txt2, kb2 = await bot._handle_callback(cb2, test_settings, test_vault)
+    assert toast2 == "2 selected" and txt2 is None and kb2 is not None
+    assert "Submit Selection (2)" in kb2["inline_keyboard"][3][0]["text"]
+
+    # Submit selection
+    submitted: list = []
+
+    def _fake_submit(jid, decision):
+        submitted.append((jid, decision))
+        return True
+
+    with patch("app.core.telegram_bot.ai_upgrade_manager.submit_approval", side_effect=_fake_submit):
+        toast3, txt3, kb3 = await bot._handle_callback(cb_submit, test_settings, test_vault)
+        assert "2 option" in toast3
+        assert "Replied to Job" in (txt3 or "")
+        assert kb3 == {"inline_keyboard": []}
+
+    assert len(submitted) == 1
+    assert submitted[0][0] == job_id
+    assert "Upgrade Harbor chart" in submitted[0][1].feedback
+    assert "Upgrade Cert-Manager" in submitted[0][1].feedback
+    assert "Upgrade Vaultwarden" not in submitted[0][1].feedback
+
+
+@pytest.mark.asyncio
+async def test_encrypted_app_backup_and_cross_vault_restore(db_session_factory):
+    from app.core.app_backup import export_encrypted_backup, restore_encrypted_backup
+    from app.core.vault import CredentialVault
+    from app.models.models import AppSetting, Credential
+
+    vault_src = CredentialVault("source-server-master-key-1111111111")
+    vault_dst = CredentialVault("destination-server-master-key-2222222222")
+
+    async with db_session_factory() as db:
+        bastion = Credential(
+            id="cred-jump-1",
+            name="eu-bastion",
+            kind="ssh",
+            metadata_json={"host": "bastion.example.com", "port": 22},
+            encrypted_payload=vault_src.encrypt_dict(
+                {"username": "ops", "private_key": "KEY-BASTION"}, associated_data="credential:cred-jump-1"
+            ),
+        )
+        host_cred = Credential(
+            id="cred-host-2",
+            name="app-key",
+            kind="ssh",
+            metadata_json={"host": "10.0.1.50", "port": 22},
+            jumphost_credential_id="cred-jump-1",
+            encrypted_payload=vault_src.encrypt_dict(
+                {"username": "ubuntu", "private_key": "KEY-HOST"}, associated_data="credential:cred-host-2"
+            ),
+        )
+        db.add_all([bastion, host_cred])
+        await db.flush()
+
+        target = Target(
+            id="target-app-1",
+            name="app-01",
+            target_type="linux_ssh",
+            credential_id="cred-host-2",
+            jumphost_credential_id="cred-jump-1",
+            autonomy_mode="plan_approval",
+            auto_remediate_policy_json={"enabled": True, "autonomy_mode": "autonomous", "min_severity": "CRITICAL"},
+            health_probes_json=[{"name": "HTTP", "type": "http", "url": "http://127.0.0.1/health", "expected_status": 200}],
+            tags_json=["prod"],
+        )
+        db.add(target)
+        db.add(
+            AppSetting(
+                key="ai_config",
+                value_json={
+                    "base_url": "https://llm.example.com/v1",
+                    "model": "gpt-4o",
+                    "encrypted_api_key": vault_src.encrypt_dict(
+                        {"api_key": "sk-secret-ai-token"}, associated_data="app_setting:ai_config"
+                    ),
+                },
+            )
+        )
+        db.add(
+            AppSetting(
+                key="telegram_config",
+                value_json={
+                    "enabled": True,
+                    "allowed_chat_ids": ["999888"],
+                    "encrypted_bot_token": vault_src.encrypt_dict(
+                        {"bot_token": "12345:SECRET_TG_TOKEN"}, associated_data="app_setting:telegram_config"
+                    ),
+                },
+            )
+        )
+        await db.commit()
+
+        envelope = await export_encrypted_backup(db, vault_src, passphrase="super-strong-backup-pass")
+        assert envelope["format"] == "update-assistant-backup"
+        assert envelope["counts"] == {"credentials": 2, "targets": 1, "settings": 2}
+        # Raw secrets must NOT appear in ciphertext JSON
+        raw_str = json.dumps(envelope)
+        assert "KEY-BASTION" not in raw_str
+        assert "sk-secret-ai-token" not in raw_str
+        assert "SECRET_TG_TOKEN" not in raw_str
+
+        # Wrong passphrase must fail cleanly without touching DB
+        with pytest.raises(ValueError, match="Invalid backup passphrase"):
+            await restore_encrypted_backup(db, vault_dst, envelope=envelope, passphrase="wrong-passphrase", mode="replace")
+
+        # Restore into a brand-new vault_dst (different VAULT_MASTER_KEY) using replace mode!
+        res = await restore_encrypted_backup(
+            db, vault_dst, envelope=envelope, passphrase="super-strong-backup-pass", mode="replace"
+        )
+        assert res["ok"] is True
+        assert res["restored"] == {"credentials": 2, "targets": 1, "settings": 2}
+
+        # Verify credentials decrypt cleanly under destination vault & jumphost FK preserved
+        c2 = (await db.execute(select(Credential).where(Credential.id == "cred-host-2"))).scalar_one()
+        assert c2.jumphost_credential_id == "cred-jump-1"
+        assert vault_dst.decrypt_dict(c2.encrypted_payload, associated_data="credential:cred-host-2")["private_key"] == "KEY-HOST"
+
+        # Verify target policy & health probes restored
+        t1 = (await db.execute(select(Target).where(Target.id == "target-app-1"))).scalar_one()
+        assert t1.auto_remediate_policy_json["enabled"] is True
+        assert len(t1.health_probes_json) == 1
+
+        # Verify AI key & Telegram token decrypt cleanly under destination vault
+        ai_s = (await db.execute(select(AppSetting).where(AppSetting.key == "ai_config"))).scalar_one()
+        assert (
+            vault_dst.decrypt_dict(ai_s.value_json["encrypted_api_key"], associated_data="app_setting:ai_config")["api_key"]
+            == "sk-secret-ai-token"
+        )
+        tg_s = (await db.execute(select(AppSetting).where(AppSetting.key == "telegram_config"))).scalar_one()
+        assert (
+            vault_dst.decrypt_dict(tg_s.value_json["encrypted_bot_token"], associated_data="app_setting:telegram_config")[
+                "bot_token"
+            ]
+            == "12345:SECRET_TG_TOKEN"
+        )
+
+
+@pytest.mark.asyncio
+async def test_vendor_docs_ssrf_guard_and_parsing(monkeypatch):
+    """Verify SSRF protection blocks private/local/metadata URLs and HTML/GitHub/DDG parsing works."""
+    import httpx
+
+    from app.agent import web_docs
+
+    for blocked in (
+        "http://127.0.0.1:8000/api/settings",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.5/internal",
+        "http://localhost/admin",
+        "http://service.internal/secret",
+        "file:///etc/passwd",
+    ):
+        with pytest.raises(ValueError):
+            await web_docs.validate_public_url(blocked)
+
+    # HTML readability stripper
+    raw_html = (
+        "<html><head><style>body{color:red}</style><script>alert(1)</script></head>"
+        "<body><nav>Home | Docs</nav><h1>Upgrade Guide v2.12</h1>"
+        "<p>Run <code>db migrate</code> before upgrading.</p>"
+        "<ul><li>Backup DB</li><li>Upgrade sequentially</li></ul>"
+        "<footer>Copyright</footer></body></html>"
+    )
+    cleaned = web_docs.html_to_readable_text(raw_html)
+    assert "alert(1)" not in cleaned
+    assert "color:red" not in cleaned
+    assert "Home | Docs" not in cleaned
+    assert "## Upgrade Guide v2.12" in cleaned
+    assert "`db migrate`" in cleaned
+    assert "- Backup DB" in cleaned
+
+    # Mock DNS resolution to a public IP for fetch_vendor_docs test
+    async def _fake_validate(url: str) -> str:
+        return url
+
+    monkeypatch.setattr(web_docs, "validate_public_url", _fake_validate)
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if "api.github.com" in str(request.url):
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                json=[
+                    {"tag_name": "v2.12.0", "published_at": "2026-01-10T00:00:00Z", "body": "Breaking DB migration required."},
+                    {"tag_name": "v2.11.1", "published_at": "2025-12-01T00:00:00Z", "body": "Bugfix release."},
+                ],
+            )
+        if "duckduckgo.com" in str(request.url):
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                text=(
+                    '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgoharbor.io%2Fdocs%2Fupgrade%2F">'
+                    'Harbor Upgrade Guide</a>'
+                    '<a class="result__snippet">Upgrade one minor version at a time.</a>'
+                ),
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as mock_client:
+        rel_res = await web_docs.fetch_vendor_docs(
+            "https://api.github.com/repos/goharbor/harbor/releases", http_client=mock_client
+        )
+        assert rel_res["ok"] is True
+        assert "### v2.12.0 (2026-01-10)" in rel_res["content"]
+        assert "Breaking DB migration required." in rel_res["content"]
+
+        search_res = await web_docs.search_vendor_docs("harbor upgrade migration guide", http_client=mock_client)
+        assert search_res["ok"] is True
+        assert len(search_res["results"]) == 1
+        assert search_res["results"][0]["url"] == "https://goharbor.io/docs/upgrade/"
+        assert "one minor version" in search_res["results"][0]["snippet"]

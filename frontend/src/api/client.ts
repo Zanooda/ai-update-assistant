@@ -75,6 +75,11 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   me: () => request<User>('/api/auth/me'),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ ok: boolean; message: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    }),
 
   // Dashboard
   dashboard: () => request<DashboardSummary>('/api/dashboard'),
@@ -215,6 +220,21 @@ export const api = {
     request<{ ok: boolean; message: string; bot_username?: string }>('/api/settings/test-telegram', { method: 'POST' }),
   runFleetSweep: () =>
     request<{ ok: boolean; started: boolean; message: string }>('/api/settings/run-sweep', { method: 'POST' }),
+  exportAppBackup: (passphrase: string) =>
+    request<Record<string, any>>('/api/settings/backup/export', {
+      method: 'POST',
+      body: JSON.stringify({ passphrase }),
+    }),
+  restoreAppBackup: (payload: { passphrase: string; mode: 'merge' | 'replace'; backup: Record<string, any> }) =>
+    request<{
+      ok: boolean;
+      mode: string;
+      restored: { credentials: number; targets: number; settings: number };
+      message: string;
+    }>('/api/settings/backup/restore', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
 
 export function createJobWebSocket(jobId: string): WebSocket {

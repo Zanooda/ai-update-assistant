@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from openai import AsyncOpenAI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.engine import resolve_ai_config
 from app.api.deps import get_vault
+from app.core.app_backup import export_encrypted_backup, restore_encrypted_backup
 from app.core.auth import get_current_user
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
@@ -29,6 +30,8 @@ from app.models.models import (
 )
 from app.scanners.trivy import detect_trivy
 from app.schemas.schemas import (
+    AppBackupExportRequest,
+    AppBackupRestoreRequest,
     AppSettingsResponse,
     AppSettingsUpdate,
     DashboardSummaryResponse,
@@ -283,3 +286,35 @@ async def test_ai_connection(
             "ok": False,
             "message": f"AI connection failed: {exc}",
         }
+
+
+@router.post("/settings/backup/export")
+async def export_app_backup(
+    body: AppBackupExportRequest,
+    db: AsyncSession = Depends(get_db),
+    vault: CredentialVault = Depends(get_vault),
+    _: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return await export_encrypted_backup(db, vault, passphrase=body.passphrase)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/settings/backup/restore")
+async def restore_app_backup(
+    body: AppBackupRestoreRequest,
+    db: AsyncSession = Depends(get_db),
+    vault: CredentialVault = Depends(get_vault),
+    _: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return await restore_encrypted_backup(
+            db,
+            vault,
+            envelope=body.backup,
+            passphrase=body.passphrase,
+            mode=body.mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

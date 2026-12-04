@@ -279,3 +279,60 @@ def test_trivy_container_fixable_requires_newer_image_version():
     assert with_img_update[0].installed_version == "v2.11.0"
     assert with_img_update[0].fixed_version == "v2.16.0"
     assert "openssl 3.5.0-r0 → 3.5.0-r1" in with_img_update[0].summary
+
+
+@pytest.mark.asyncio
+async def test_trivy_prefers_helm_chart_update_over_raw_image_tag():
+    from app.scanners.trivy import TrivyScanner
+
+    helm_item = SoftwareItem(
+        target_id="k1",
+        name="harbor/harbor",
+        version="2.3.5",
+        available_version="1.19.4",
+        ecosystem="HelmChart",
+        source_type="helm_release",
+        metadata_json={
+            "namespace": "harbor",
+            "release_name": "harbor",
+            "available_app_version": "2.15.4",
+        },
+    )
+    img_item = SoftwareItem(
+        target_id="k1",
+        name="goharbor/harbor-core",
+        version="v2.11.0",
+        available_version="v2.16.0",  # Raw Docker Hub tag ahead of Helm chart
+        ecosystem="DockerImage",
+        source_type="k8s_workload",
+        metadata_json={
+            "namespace": "harbor",
+            "image": "goharbor/harbor-core:v2.11.0",
+            "managed_by": "helm",
+            "helm_release": "harbor",
+        },
+    )
+    manual_item = SoftwareItem(
+        target_id="k1",
+        name="docker.io/vaultwarden/server",
+        version="1.37.3",
+        available_version="1.37.5",
+        ecosystem="DockerImage",
+        source_type="k8s_workload",
+        metadata_json={
+            "namespace": "vault",
+            "image": "docker.io/vaultwarden/server:1.37.3",
+            "managed_by": "manual",
+        },
+    )
+    scanner = TrivyScanner()
+    targets = await scanner._resolve_image_upgrade_targets(
+        [helm_item, img_item, manual_item],
+        [
+            ("goharbor/harbor-core:v2.11.0", img_item),
+            ("docker.io/vaultwarden/server:1.37.3", manual_item),
+        ],
+        db=None,
+    )
+    assert targets["goharbor/harbor-core:v2.11.0"] == "chart 1.19.4 (app 2.15.4)"
+    assert targets["docker.io/vaultwarden/server:1.37.3"] == "1.37.5"

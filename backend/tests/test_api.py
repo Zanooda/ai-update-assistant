@@ -107,3 +107,36 @@ async def test_full_rest_api_flow(db_session_factory, test_settings, test_vault)
         r_dash = await client.get("/api/dashboard", headers=headers)
         assert r_dash.status_code == 200
         assert r_dash.json()["targets_total"] == 1
+
+        # 7. Change password flow
+        r_bad_pw = await client.post(
+            "/api/auth/change-password",
+            headers=headers,
+            json={"current_password": "wrongpassword", "new_password": "newstrongpassword456"},
+        )
+        assert r_bad_pw.status_code == 400
+
+        r_same_pw = await client.post(
+            "/api/auth/change-password",
+            headers=headers,
+            json={"current_password": "strongpassword123", "new_password": "strongpassword123"},
+        )
+        assert r_same_pw.status_code == 400
+
+        r_chg = await client.post(
+            "/api/auth/change-password",
+            headers=headers,
+            json={"current_password": "strongpassword123", "new_password": "newstrongpassword456"},
+        )
+        assert r_chg.status_code == 200
+        assert r_chg.json()["ok"] is True
+
+        # Old password must fail login; new password must succeed
+        r_old_login = await client.post(
+            "/api/auth/login", json={"username": "admin", "password": "strongpassword123"}
+        )
+        assert r_old_login.status_code == 401
+        r_new_login = await client.post(
+            "/api/auth/login", json={"username": "admin", "password": "newstrongpassword456"}
+        )
+        assert r_new_login.status_code == 200

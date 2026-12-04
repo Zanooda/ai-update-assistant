@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.models.models import User
 from app.schemas.schemas import (
     AuthStatusResponse,
+    ChangePasswordRequest,
     LoginRequest,
     SetupAdminRequest,
     TokenResponse,
@@ -69,3 +70,25 @@ async def login(
 @router.get("/me", response_model=UserResponse)
 async def get_me(user: User = Depends(get_current_user)) -> UserResponse:
     return UserResponse.model_validate(user)
+
+
+@router.post("/change-password")
+async def change_password(
+    body: ChangePasswordRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    if not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+    if body.new_password == body.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from the current password.",
+        )
+    user.password_hash = hash_password(body.new_password)
+    db.add(user)
+    await db.commit()
+    return {"ok": True, "message": "Password updated successfully."}

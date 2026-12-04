@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.agent.events import JobEventHub, job_event_hub
 from app.agent.safety import classify_command, requires_human_approval
 from app.agent.tools import AGENT_TOOLS
+from app.agent.web_docs import fetch_vendor_docs, search_vendor_docs
 from app.backups.base import BackupRegistry, execute_backups
 from app.connectors.base import ConnectorRegistry
 from app.core.config import Settings, get_settings
@@ -155,8 +156,10 @@ Operating Rules:
 1. Execution mode is `{autonomy_mode}`. Pre-upgrade backup enabled: `{require_backup}`.
 2. NON-DESTRUCTIVE UPDATES ONLY: All updates MUST be non-destructive. Preserve all user data, databases, persistent volumes/PVCs, and existing configurations. Never drop data, delete volumes/namespaces, uninstall releases, or reboot systems without explicit operator confirmation.
 3. Always inspect current state briefly if unsure before mutating (e.g., check disk space, active services, compose files, or helm values).
+   - **Check vendor migration docs before multi-minor or major version jumps**: Before upgrading stateful apps, operators, databases, or Helm charts across multiple minor or major versions (e.g. Harbor, PostgreSQL, MariaDB, cert-manager, ingress-nginx, Vaultwarden), use `search_vendor_docs` / `fetch_vendor_docs` (or GitHub Releases API like `https://api.github.com/repos/<owner>/<repo>/releases`) to check for required intermediate hops, CRD migrations, or breaking config/values changes!
 4. Perform minimal, targeted, non-interactive upgrades for the requested CVEs/packages rather than reckless dist-upgrades unless required. For Kubernetes and Docker workloads, NEVER build custom container images from scratch or push rebuilt images unless explicitly requested by the operator — remediate by upgrading Helm releases or updating container image tags to newer patched upstream releases (and if no patched upstream image exists, report that cleanly instead of building one).
-5. INTERACTIVE QUESTIONS WHEN NEEDED: If a fully non-interactive, non-destructive update is NOT possible (for example, an unavoidable breaking configuration change, major-version database/schema migration, required service downtime/reboot, or an ambiguous interactive prompt), STOP and call `ask_user` with a clear explanation and concise suggested options before proceeding.
+   - **Helm chart vs container registry version quirk**: Upstream container registries (Docker Hub, GHCR, Quay) sometimes publish a newer image tag before the corresponding Helm chart release catches up (or a Helm release may already have drifted image tags). When this occurs, do NOT assume the newer image tag is invalid without checking, and do NOT silently introduce Helm drift: call `ask_user` (`single_select`) offering the operator clear choices — e.g. (a) upgrade to the latest published Helm chart version, (b) override the Helm chart's image tag via `--set`/values to the newer registry tag, or (c) skip/defer that workload.
+5. INTERACTIVE QUESTIONS WHEN NEEDED: If a fully non-interactive, non-destructive update is NOT possible (for example, an unavoidable breaking configuration change, major-version database/schema migration, required service downtime/reboot, choosing which subset of workloads/packages to update, or Helm-chart vs image-tag overrides), STOP and call `ask_user` using the best `question_type` (`single_select`, `multi_select`, or `free_text`) with concise, clear `suggested_options`.
 6. When a command fails (non-zero exit code) or a service/container/pod fails to start after an upgrade:
    - IMMEDIATELY enter troubleshooting mode: inspect logs (`journalctl -xeu`, `docker logs`, `kubectl describe pod`, `kubectl logs`, `apt-get -f install`, config diffs).
    - Diagnose the root cause clearly in your message to the operator.
@@ -957,9 +960,51 @@ class AIUpgradeRunner:
                 await self._set_status(db, job, "troubleshooting", f"Health check failed: {hres.summary}")
             return json.dumps(payload), None
 
+        if tool_name == "search_vendor_docs":
+            query = str(args.get("query") or "").strip()
+            await self.hub.emit_event(
+                db, job.id, "tool_call", {"call_id": call_id, "tool": tool_name, "command": f"search_vendor_docs({query!r})", "risk": "SAFE"}
+            )
+            res = await search_vendor_docs(query)
+            summary_lines = [
+                f"- {r['title']}: {r['url']}" for r in (res.get("results") or [])
+            ] or [res.get("error") or "No results"]
+            await self.hub.emit_event(
+                db,
+                job.id,
+                "tool_output",
+                {"call_id": call_id, "ok": res.get("ok", False), "summary": "\n".join(summary_lines)},
+            )
+            return json.dumps(res), None
+
+        if tool_name == "fetch_vendor_docs":
+            url = str(args.get("url") or "").strip()
+            await self.hub.emit_event(
+                db, job.id, "tool_call", {"call_id": call_id, "tool": tool_name, "command": f"fetch_vendor_docs({url})", "risk": "SAFE"}
+            )
+            res = await fetch_vendor_docs(url)
+            out_preview = (
+                f"Fetched {len(res.get('content', ''))} chars from {res.get('url', url)}"
+                if res.get("ok")
+                else f"Failed to fetch {url}: {res.get('error')}"
+            )
+            await self.hub.emit_event(
+                db,
+                job.id,
+                "tool_output",
+                {"call_id": call_id, "ok": res.get("ok", False), "summary": out_preview},
+            )
+            return json.dumps(res), None
+
         if tool_name == "ask_user":
             question = str(args.get("question", "How would you like to proceed?"))
-            options = args.get("suggested_options") or []
+            options = [str(o) for o in (args.get("suggested_options") or []) if str(o).strip()]
+            raw_qtype = str(args.get("question_type") or "").strip().lower()
+            if raw_qtype not in ("single_select", "multi_select", "free_text"):
+                raw_qtype = "single_select" if options else "free_text"
+            if not options and raw_qtype in ("single_select", "multi_select"):
+                raw_qtype = "free_text"
+            allow_custom = bool(args.get("allow_custom", True))
             decision = await self._request_approval(
                 db,
                 job,
@@ -970,7 +1015,9 @@ class AIUpgradeRunner:
                     "call_id": call_id,
                     "title": "AI Needs Operator Input",
                     "description": question,
+                    "question_type": raw_qtype,
                     "options": options,
+                    "allow_custom": allow_custom,
                 },
             )
             await self._set_status(db, job, "upgrading", "Continuing with operator response...")

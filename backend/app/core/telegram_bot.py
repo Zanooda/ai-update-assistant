@@ -209,6 +209,7 @@ class TelegramBotService:
         self._message_job_map: dict[tuple[str, int], str] = {}
         self._pending_approval_msgs: dict[str, list[tuple[str, int, str]]] = {}  # job_id -> [(chat_id, msg_id, kind)]
         self._option_cache: dict[str, tuple[str, str]] = {}  # callback_key -> (job_id, option_text)
+        self._multi_select_cache: dict[str, dict[str, Any]] = {}  # ms_key -> {job_id, options, selected}
         self._alert_cache: dict[str, dict[str, list[str]]] = {}  # alert_id -> {target_id: [cve_ids]}
         self._bot_username: str | None = None
         self.connected: bool = False
@@ -484,6 +485,15 @@ class TelegramBotService:
                     self._pending_approval_msgs.setdefault(job_id, []).append((str(cid), last_mid, track_approval_kind))
         return sent
 
+    @staticmethod
+    def _build_multi_select_kb(ms_key: str, options: list[str], selected: set[int]) -> dict[str, Any]:
+        rows: list[list[dict[str, str]]] = []
+        for idx, opt in enumerate(options):
+            mark = "☑️" if idx in selected else "⬜"
+            rows.append([{"text": f"{mark} {opt[:54]}", "callback_data": f"mst:{ms_key}:{idx}"}])
+        rows.append([{"text": f"✅ Submit Selection ({len(selected)})", "callback_data": f"mss:{ms_key}"}])
+        return {"inline_keyboard": rows}
+
     async def handle_job_event(self, event_kind: str, payload: dict[str, Any]) -> None:
         """Hook called by AIUpgradeManager when a job needs approval, gets answered, or finishes."""
         job_id = str(payload.get("job_id") or "")
@@ -521,18 +531,41 @@ class TelegramBotService:
 
             elif kind == "agent_question":
                 question_md = str(action.get("description") or "AI needs your input.")
-                options = list(action.get("options") or [])
+                options = [str(o) for o in (action.get("options") or []) if str(o).strip()]
+                qtype = str(action.get("question_type") or ("single_select" if options else "free_text"))
+                type_label = (
+                    "Multiple Choice"
+                    if qtype == "multi_select" and options
+                    else ("Single Choice" if qtype == "single_select" and options else "Reply")
+                )
                 header = (
-                    f"❓ <b>Input Needed</b>\n"
+                    f"❓ <b>Input Needed</b> <i>({type_label})</i>\n"
                     f"<b>Target:</b> <code>{target}</code>  •  <b>Job:</b> <code>{short_id}</code>"
                 )
-                footer = "<i>Tap an option below, or swipe-reply to this message with custom instructions.</i>"
-                rows = []
-                for idx, opt in enumerate(options[:5]):
-                    cb_key = f"opt:{short_id}:{idx}"
-                    self._option_cache[cb_key] = (job_id, str(opt))
-                    rows.append([{"text": f"▸ {str(opt)[:55]}", "callback_data": cb_key}])
-                kb = {"inline_keyboard": rows} if rows else None
+                if qtype == "multi_select" and options:
+                    ms_key = f"{short_id}:{uuid.uuid4().hex[:4]}"
+                    trimmed_opts = options[:8]
+                    self._multi_select_cache[ms_key] = {
+                        "job_id": job_id,
+                        "options": trimmed_opts,
+                        "selected": set(),
+                    }
+                    if len(self._multi_select_cache) > 100:
+                        self._multi_select_cache.pop(next(iter(self._multi_select_cache)), None)
+                    kb: dict[str, Any] | None = self._build_multi_select_kb(ms_key, trimmed_opts, set())
+                    footer = "<i>Tap options to toggle (⬜ / ☑️), then tap Submit — or swipe-reply with custom text.</i>"
+                elif options:
+                    rows = []
+                    for idx, opt in enumerate(options[:8]):
+                        cb_key = f"opt:{short_id}:{idx}"
+                        self._option_cache[cb_key] = (job_id, opt)
+                        rows.append([{"text": f"▸ {opt[:55]}", "callback_data": cb_key}])
+                    kb = {"inline_keyboard": rows}
+                    footer = "<i>Tap one option below, or swipe-reply to this message with custom instructions.</i>"
+                else:
+                    kb = None
+                    footer = "<i>Swipe-reply to this message with your answer.</i>"
+
                 await self.broadcast_chunked(
                     header_html=header,
                     body_md=question_md,
@@ -874,6 +907,17 @@ class TelegramBotService:
                 pass
             if new_text and msg_id:
                 await self.edit_message(chat_id, msg_id, new_text, token=token, reply_markup=new_kb, client=client)
+            elif new_kb is not None and msg_id:
+                try:
+                    await self._api_call(
+                        client,
+                        token,
+                        "editMessageReplyMarkup",
+                        {"chat_id": chat_id, "message_id": msg_id, "reply_markup": new_kb},
+                        timeout=15.0,
+                    )
+                except Exception:
+                    pass
             elif toast and not new_text:
                 await self.send_message(chat_id, toast, token=token, client=client)
             return
@@ -1056,6 +1100,54 @@ class TelegramBotService:
                 f"<i>Running sequentially (1 system at a time).</i>",
                 {"inline_keyboard": [[{"text": "📋 View Jobs", "callback_data": "nav:jobs"}]]},
             )
+
+        if cb_data.startswith("mst:"):
+            # Toggle one option in a multi-select Telegram question (in-place keyboard update)
+            parts = cb_data.split(":")
+            if len(parts) != 4:
+                return "Invalid option.", None, None
+            ms_key = f"{parts[1]}:{parts[2]}"
+            try:
+                opt_idx = int(parts[3])
+            except ValueError:
+                return "Invalid option.", None, None
+            entry = self._multi_select_cache.get(ms_key)
+            if not entry:
+                return "Question expired — swipe-reply with your answer instead.", None, None
+            sel: set[int] = entry["selected"]
+            if opt_idx in sel:
+                sel.remove(opt_idx)
+            else:
+                sel.add(opt_idx)
+            updated_kb = self._build_multi_select_kb(ms_key, entry["options"], sel)
+            return f"{len(sel)} selected", None, updated_kb
+
+        if cb_data.startswith("mss:"):
+            # Submit multi-select selection
+            ms_key = cb_data.split(":", 1)[1]
+            entry = self._multi_select_cache.get(ms_key)
+            if not entry:
+                return "Question expired — swipe-reply with your answer instead.", None, None
+            sel_indices = sorted(entry["selected"])
+            if not sel_indices:
+                return "Tap at least one option first (or swipe-reply with custom text).", None, self._build_multi_select_kb(
+                    ms_key, entry["options"], entry["selected"]
+                )
+            chosen = [entry["options"][i] for i in sel_indices if 0 <= i < len(entry["options"])]
+            job_id = str(entry["job_id"])
+            answer = "Selected: " + ", ".join(chosen)
+            ok = ai_upgrade_manager.submit_approval(
+                job_id, ApprovalDecision(approved=True, feedback=answer, source="telegram")
+            )
+            self._multi_select_cache.pop(ms_key, None)
+            if ok:
+                bullets = "\n".join(f"• <code>{_esc(c)}</code>" for c in chosen)
+                return (
+                    f"Submitted {len(chosen)} option(s)",
+                    f"💬 <b>Replied to Job</b> <code>{job_id[:8]}</code>\n{bullets}\n\n<i>AI is continuing…</i>",
+                    {"inline_keyboard": []},
+                )
+            return f"Job {job_id[:8]} is no longer waiting.", None, None
 
         if cb_data.startswith("opt:"):
             entry = self._option_cache.pop(cb_data, None)

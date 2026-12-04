@@ -1,5 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Bot, CheckCircle2, Clock, MessageCircle, RefreshCw, Save, Shield, Wifi, XCircle } from 'lucide-react';
+import {
+  Bot,
+  CheckCircle2,
+  Clock,
+  Download,
+  Lock,
+  MessageCircle,
+  RefreshCw,
+  Save,
+  Shield,
+  Upload,
+  Wifi,
+  XCircle,
+} from 'lucide-react';
 import { api } from '../api/client';
 import type { AppSettings, AutonomyMode } from '../types';
 
@@ -34,6 +47,26 @@ export function SettingsPage() {
   const [sweepMsg, setSweepMsg] = useState('');
   const [aiTest, setAiTest] = useState<{ ok: boolean; message: string; reply?: string } | null>(null);
   const [testingAi, setTestingAi] = useState(false);
+
+  // Encrypted Backup & Restore state
+  const [exportPass, setExportPass] = useState('');
+  const [exportPassConfirm, setExportPassConfirm] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const [exportMsg, setExportMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [restoreFileName, setRestoreFileName] = useState('');
+  const [restoreEnvelope, setRestoreEnvelope] = useState<Record<string, any> | null>(null);
+  const [restorePass, setRestorePass] = useState('');
+  const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
+  const [restoring, setRestoring] = useState(false);
+  const [restoreMsg, setRestoreMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Change Password state
+  const [curPassword, setCurPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [changingPw, setChangingPw] = useState(false);
+  const [pwMsg, setPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const loadSettings = () => {
     api.getSettings().then((s) => {
@@ -137,6 +170,129 @@ export function SettingsPage() {
       setAiTest({ ok: false, message: err.message });
     } finally {
       setTestingAi(false);
+    }
+  };
+
+  const handleExportBackup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setExportMsg(null);
+    if (exportPass.length < 8) {
+      setExportMsg({ ok: false, text: 'Passphrase must be at least 8 characters.' });
+      return;
+    }
+    if (exportPass !== exportPassConfirm) {
+      setExportMsg({ ok: false, text: 'Passphrases do not match.' });
+      return;
+    }
+    setExporting(true);
+    try {
+      const envelope = await api.exportAppBackup(exportPass);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `update-assistant-backup-${stamp}.uabackup.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      const c = envelope.counts || {};
+      setExportPass('');
+      setExportPassConfirm('');
+      setExportMsg({
+        ok: true,
+        text: `Encrypted backup downloaded (${c.credentials ?? 0} credentials, ${c.targets ?? 0} targets, ${c.settings ?? 0} setting groups).`,
+      });
+    } catch (err: any) {
+      setExportMsg({ ok: false, text: err.message });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setRestoreMsg(null);
+    const file = e.target.files?.[0];
+    if (!file) {
+      setRestoreFileName('');
+      setRestoreEnvelope(null);
+      return;
+    }
+    setRestoreFileName(file.name);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (parsed?.format !== 'update-assistant-backup') {
+        setRestoreEnvelope(null);
+        setRestoreMsg({ ok: false, text: 'Selected file is not a valid Update Assistant backup.' });
+        return;
+      }
+      setRestoreEnvelope(parsed);
+    } catch {
+      setRestoreEnvelope(null);
+      setRestoreMsg({ ok: false, text: 'Failed to parse JSON from selected backup file.' });
+    }
+  };
+
+  const handleRestoreBackup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRestoreMsg(null);
+    if (!restoreEnvelope) {
+      setRestoreMsg({ ok: false, text: 'Please select a valid .uabackup.json file first.' });
+      return;
+    }
+    if (!restorePass) {
+      setRestoreMsg({ ok: false, text: 'Enter the backup passphrase to decrypt and restore.' });
+      return;
+    }
+    if (
+      restoreMode === 'replace' &&
+      !confirm(
+        'Replace mode will wipe all existing targets, credentials, inventory, and job history before restoring this backup. Continue?'
+      )
+    ) {
+      return;
+    }
+    setRestoring(true);
+    try {
+      const res = await api.restoreAppBackup({
+        passphrase: restorePass,
+        mode: restoreMode,
+        backup: restoreEnvelope,
+      });
+      setRestorePass('');
+      setRestoreMsg({ ok: true, text: res.message });
+      loadSettings();
+    } catch (err: any) {
+      setRestoreMsg({ ok: false, text: err.message });
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwMsg(null);
+    if (newPassword.length < 8) {
+      setPwMsg({ ok: false, text: 'New password must be at least 8 characters.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwMsg({ ok: false, text: 'New passwords do not match.' });
+      return;
+    }
+    setChangingPw(true);
+    try {
+      const res = await api.changePassword(curPassword, newPassword);
+      setCurPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPwMsg({ ok: true, text: res.message });
+    } catch (err: any) {
+      setPwMsg({ ok: false, text: err.message });
+    } finally {
+      setChangingPw(false);
     }
   };
 
@@ -450,6 +606,224 @@ export function SettingsPage() {
             {saving ? 'Saving...' : 'Save Settings'}
           </button>
           {savedMsg && <span className="text-xs text-emerald-700 font-medium">{savedMsg}</span>}
+        </div>
+      </form>
+
+      {/* Encrypted Configuration Backup & Restore */}
+      <div className="p-6 rounded-xl bg-white border border-slate-200 shadow-xs space-y-5">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <Lock className="w-4 h-4 text-teal-600" />
+            Encrypted Configuration Backup &amp; Restore
+          </h2>
+          <p className="text-xs text-slate-500 mt-1">
+            Export all encrypted credentials, SSH jumphost chains, targets, health probes, auto-remediation policies, AI settings, and Telegram bot config into a portable AES-256-GCM encrypted file protected by your backup passphrase. Can be restored onto any fresh instance even with a different <code>VAULT_MASTER_KEY</code>.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {/* Export */}
+          <form
+            onSubmit={handleExportBackup}
+            className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 flex flex-col justify-between"
+          >
+            <div className="space-y-3">
+              <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                <Download className="w-3.5 h-3.5 text-blue-600" />
+                Export Encrypted Backup
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Backup Passphrase (min 8 chars)</label>
+                <input
+                  type="password"
+                  value={exportPass}
+                  onChange={(e) => setExportPass(e.target.value)}
+                  placeholder="Enter a strong passphrase..."
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Confirm Passphrase</label>
+                <input
+                  type="password"
+                  value={exportPassConfirm}
+                  onChange={(e) => setExportPassConfirm(e.target.value)}
+                  placeholder="Repeat passphrase..."
+                  className={inputCls}
+                />
+              </div>
+              {exportMsg && (
+                <div
+                  className={`p-2.5 rounded-lg text-xs border flex items-center gap-1.5 ${
+                    exportMsg.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-red-50 border-red-200 text-red-700'
+                  }`}
+                >
+                  {exportMsg.ok ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <XCircle className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{exportMsg.text}</span>
+                </div>
+              )}
+            </div>
+            <button
+              type="submit"
+              disabled={exporting || exportPass.length < 8}
+              className="w-full px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {exporting ? 'Encrypting & Exporting...' : 'Download Encrypted Backup'}
+            </button>
+          </form>
+
+          {/* Restore */}
+          <form
+            onSubmit={handleRestoreBackup}
+            className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 flex flex-col justify-between"
+          >
+            <div className="space-y-3">
+              <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                <Upload className="w-3.5 h-3.5 text-teal-600" />
+                Restore from Backup File
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Backup File (.uabackup.json)</label>
+                <input
+                  type="file"
+                  accept=".json,.uabackup.json,application/json"
+                  onChange={handleBackupFileSelected}
+                  className="block w-full text-xs text-slate-700 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-slate-300 file:text-xs file:font-medium file:bg-white file:text-slate-700 hover:file:bg-slate-100"
+                />
+                {restoreEnvelope && (
+                  <div className="mt-1.5 text-[11px] text-teal-800 bg-teal-50 border border-teal-200 rounded px-2 py-1">
+                    <strong>{restoreFileName}</strong> ·{' '}
+                    {restoreEnvelope.counts?.credentials ?? 0} credentials · {restoreEnvelope.counts?.targets ?? 0} targets ·{' '}
+                    {restoreEnvelope.counts?.settings ?? 0} settings
+                    {restoreEnvelope.created_at && (
+                      <span className="text-teal-700"> ({new Date(restoreEnvelope.created_at).toLocaleString()})</span>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Restore Mode</label>
+                <select
+                  value={restoreMode}
+                  onChange={(e) => setRestoreMode(e.target.value as 'merge' | 'replace')}
+                  className={inputCls}
+                >
+                  <option value="merge">Merge with existing (safe — upserts by ID/name)</option>
+                  <option value="replace">Replace all (wipes existing targets, credentials &amp; history)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">Backup Passphrase</label>
+                <input
+                  type="password"
+                  value={restorePass}
+                  onChange={(e) => setRestorePass(e.target.value)}
+                  placeholder="Passphrase used when creating backup..."
+                  className={inputCls}
+                />
+              </div>
+              {restoreMsg && (
+                <div
+                  className={`p-2.5 rounded-lg text-xs border flex items-center gap-1.5 ${
+                    restoreMsg.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-red-50 border-red-200 text-red-700'
+                  }`}
+                >
+                  {restoreMsg.ok ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <XCircle className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{restoreMsg.text}</span>
+                </div>
+              )}
+            </div>
+            <button
+              type="submit"
+              disabled={restoring || !restoreEnvelope || !restorePass}
+              className="w-full px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {restoring ? 'Decrypting & Restoring...' : 'Restore Backup'}
+            </button>
+          </form>
+        </div>
+      </div>
+
+      {/* Account Security — Change Password */}
+      <form
+        onSubmit={handleChangePassword}
+        className="p-6 rounded-xl bg-white border border-slate-200 shadow-xs space-y-4"
+      >
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <Shield className="w-4 h-4 text-blue-600" />
+            Account Security — Change Password
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Update your local admin login password (Argon2id hashed).
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Current Password</label>
+            <input
+              type="password"
+              required
+              value={curPassword}
+              onChange={(e) => setCurPassword(e.target.value)}
+              placeholder="Current password"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">New Password (min 8 chars)</label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="New strong password"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Confirm New Password</label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="Repeat new password"
+              className={inputCls}
+            />
+          </div>
+        </div>
+
+        {pwMsg && (
+          <div
+            className={`p-3 rounded-lg text-xs border flex items-center gap-2 ${
+              pwMsg.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-red-50 border-red-200 text-red-700'
+            }`}
+          >
+            {pwMsg.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
+            <span>{pwMsg.text}</span>
+          </div>
+        )}
+
+        <div>
+          <button
+            type="submit"
+            disabled={changingPw || !curPassword || newPassword.length < 8}
+            className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-white"
+          >
+            {changingPw ? 'Updating Password...' : 'Update Password'}
+          </button>
         </div>
       </form>
     </div>
