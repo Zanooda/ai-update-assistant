@@ -176,7 +176,7 @@ class KubernetesBackupProvider(BaseBackupProvider):
                 velero_error = f"Creating Velero backup failed: {vres.combined_output[:300]}"
             else:
                 phase = await _wait_for_velero_backup(
-                    connector, velero_ns, vname, int(cfg.get("velero_timeout_sec") or 1800)
+                    connector, velero_ns, vname, int(cfg.get("velero_timeout_sec") or 3600)
                 )
                 if phase == "Completed":
                     velero_backup_name = vname
