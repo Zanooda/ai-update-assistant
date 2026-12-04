@@ -182,6 +182,25 @@ def parse_pacman_output(raw: str, upgradable_raw: str, ecosystem: str) -> list[D
     return items
 
 
+def parse_ubuntu_pro_status(raw: str) -> dict[str, Any] | None:
+    """Parse `pro status --format json` into {attached, enabled_services}; None if not available."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    services = [
+        str(s.get("name"))
+        for s in (data.get("services") or [])
+        if isinstance(s, dict) and s.get("status") == "enabled" and s.get("name")
+    ]
+    return {"attached": bool(data.get("attached")), "enabled_services": sorted(services)}
+
+
 @ConnectorRegistry.register
 class LinuxSSHConnector(BaseConnector):
     target_type = "linux_ssh"
@@ -258,6 +277,8 @@ class LinuxSSHConnector(BaseConnector):
                 "if [ -f /var/run/reboot-required ]; then echo YES; cat /var/run/reboot-required.pkgs 2>/dev/null || true; "
                 "elif command -v needs-restarting >/dev/null 2>&1; then needs-restarting -r >/dev/null 2>&1 || echo YES; "
                 "else echo NO; fi; "
+                "echo '===UBUNTU_PRO==='; "
+                "command -v pro >/dev/null 2>&1 && pro status --format json 2>/dev/null | tr -d '\\n' || true; echo; "
                 "echo '===STALE_SVCS==='; "
                 "if command -v needrestart >/dev/null 2>&1; then needrestart -b -r l 2>/dev/null | awk '/^NEEDRESTART-SVC:/ {print $2}' | head -n 30; fi"
             )
@@ -289,6 +310,9 @@ class LinuxSSHConnector(BaseConnector):
                 "reboot_required_pkgs": reboot_pkgs[:20],
                 "stale_services": stale_services[:30],
             }
+            pro = parse_ubuntu_pro_status(sections.get("UBUNTU_PRO", ""))
+            if pro is not None:
+                os_info["ubuntu_pro"] = pro
 
             items: list[DiscoveredSoftware] = []
             if pkg_mgr == "apt-get":
