@@ -259,6 +259,95 @@ def _fallback_cve_from_id(vid: str) -> tuple[str, list[str]]:
     return vid, []
 
 
+def compact_osv_advisory(vuln: dict[str, Any]) -> dict[str, Any]:
+    """Strip giant unused arrays (e.g. thousands of historical affected.versions/binaries) before caching in DB.
+
+    Preserves 100% of fields read by OSVScanner (id, aliases, summary, details preview, severity,
+    CVSS/distro priorities, references, and per-(package, ecosystem) fixed version ranges).
+    """
+    out: dict[str, Any] = {}
+    if vuln.get("id"):
+        out["id"] = vuln["id"]
+    if vuln.get("aliases"):
+        out["aliases"] = list(vuln["aliases"])[:20]
+    if vuln.get("summary"):
+        out["summary"] = str(vuln["summary"])[:500]
+    if vuln.get("details"):
+        out["details"] = str(vuln["details"])[:500]
+
+    db_spec = vuln.get("database_specific")
+    if isinstance(db_spec, dict):
+        slim_db: dict[str, Any] = {}
+        if db_spec.get("severity") is not None:
+            slim_db["severity"] = db_spec["severity"]
+        if db_spec.get("cvss_score") is not None:
+            slim_db["cvss_score"] = db_spec["cvss_score"]
+        if slim_db:
+            out["database_specific"] = slim_db
+
+    if isinstance(vuln.get("severity"), list):
+        slim_sevs: list[dict[str, Any]] = []
+        for sev in vuln["severity"][:10]:
+            if isinstance(sev, dict):
+                entry = {k: sev[k] for k in ("type", "score", "source") if k in sev}
+                if entry:
+                    slim_sevs.append(entry)
+        if slim_sevs:
+            out["severity"] = slim_sevs
+
+    if isinstance(vuln.get("references"), list):
+        slim_refs = [
+            {"url": r["url"]}
+            for r in vuln["references"]
+            if isinstance(r, dict) and r.get("url")
+        ][:5]
+        if slim_refs:
+            out["references"] = slim_refs
+
+    if isinstance(vuln.get("affected"), list):
+        slim_affected: list[dict[str, Any]] = []
+        for aff in vuln["affected"]:
+            if not isinstance(aff, dict):
+                continue
+            pkg = aff.get("package")
+            if not isinstance(pkg, dict):
+                continue
+            slim_aff: dict[str, Any] = {
+                "package": {
+                    k: pkg[k]
+                    for k in ("name", "ecosystem")
+                    if pkg.get(k)
+                }
+            }
+            slim_ranges: list[dict[str, Any]] = []
+            for rng in aff.get("ranges") or []:
+                if not isinstance(rng, dict):
+                    continue
+                fixed_events = [
+                    {"fixed": ev["fixed"]}
+                    for ev in (rng.get("events") or [])
+                    if isinstance(ev, dict) and ev.get("fixed")
+                ]
+                if fixed_events:
+                    slim_ranges.append({"events": fixed_events})
+            if slim_ranges:
+                slim_aff["ranges"] = slim_ranges
+            eco_spec = aff.get("ecosystem_specific")
+            if isinstance(eco_spec, dict):
+                slim_eco = {
+                    k: eco_spec[k]
+                    for k in ("ubuntu_priority", "urgency")
+                    if eco_spec.get(k)
+                }
+                if slim_eco:
+                    slim_aff["ecosystem_specific"] = slim_eco
+            slim_affected.append(slim_aff)
+        if slim_affected:
+            out["affected"] = slim_affected
+
+    return out
+
+
 def _advisory_priority_key(vid: str, upgradable_vids: set[str]) -> tuple[int, int, int, str]:
     # 1) Advisories affecting upgradable packages first
     # 2) Published distro patch notices (USN/DSA/RHSA/ALSA) ahead of raw CVE tracker items
@@ -528,8 +617,9 @@ class OSVScanner:
         for vid, data in fetched_pairs:
             if not data:
                 continue
-            advisories[vid] = data
-            to_cache[f"osv:{vid}"] = data
+            compact = compact_osv_advisory(data)
+            advisories[vid] = compact
+            to_cache[f"osv:{vid}"] = compact
         if to_cache:
             await upsert_vuln_cache(db, to_cache, now)
             await db.commit()

@@ -149,7 +149,7 @@ export const api = {
     ),
 
   // Fleet Vulnerabilities
-  listVulns: (params: { status?: string; severity?: string; search?: string; targetId?: string; fixableOnly?: boolean; kevOnly?: boolean } = {}) => {
+  listVulns: (params: { status?: string; severity?: string; search?: string; targetId?: string; fixableOnly?: boolean; kevOnly?: boolean; limit?: number; offset?: number } = {}) => {
     const qs = new URLSearchParams();
     if (params.status) qs.set('status_filter', params.status);
     if (params.severity) qs.set('severity', params.severity);
@@ -157,8 +157,50 @@ export const api = {
     if (params.targetId) qs.set('target_id', params.targetId);
     if (params.fixableOnly) qs.set('fixable_only', 'true');
     if (params.kevOnly) qs.set('kev_only', 'true');
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params.offset !== undefined) qs.set('offset', String(params.offset));
     const s = qs.toString();
     return request<Vulnerability[]>(`/api/vulnerabilities${s ? `?${s}` : ''}`);
+  },
+  listVulnsPage: async (
+    params: { status?: string; severity?: string; search?: string; targetId?: string; fixableOnly?: boolean; kevOnly?: boolean; limit?: number; offset?: number } = {}
+  ): Promise<{
+    items: Vulnerability[];
+    total: number;
+    uniqueCves: number;
+    severityCounts: Record<string, number>;
+  }> => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status_filter', params.status);
+    if (params.severity) qs.set('severity', params.severity);
+    if (params.search) qs.set('search', params.search);
+    if (params.targetId) qs.set('target_id', params.targetId);
+    if (params.fixableOnly) qs.set('fixable_only', 'true');
+    if (params.kevOnly) qs.set('kev_only', 'true');
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params.offset !== undefined) qs.set('offset', String(params.offset));
+    const s = qs.toString();
+    const { data, headers } = await requestWithHeaders<Vulnerability[]>(`/api/vulnerabilities${s ? `?${s}` : ''}`);
+    const rawTotal = headers.get('X-Total-Count');
+    const rawUnique = headers.get('X-Unique-Cves');
+    const rawSev = headers.get('X-Severity-Counts');
+    let severityCounts: Record<string, number> = {};
+    if (rawSev) {
+      try {
+        severityCounts = JSON.parse(rawSev);
+      } catch {
+        severityCounts = {};
+      }
+    }
+    return {
+      items: data,
+      total: rawTotal !== null && !Number.isNaN(Number(rawTotal)) ? Number(rawTotal) : data.length,
+      uniqueCves:
+        rawUnique !== null && !Number.isNaN(Number(rawUnique))
+          ? Number(rawUnique)
+          : new Set(data.map((v) => v.cve_id)).size,
+      severityCounts,
+    };
   },
   updateVulnStatus: (id: string, status: 'open' | 'resolved' | 'ignored') =>
     request<Vulnerability>(`/api/vulnerabilities/${id}`, {
@@ -227,6 +269,7 @@ export const api = {
   createJob: (payload: {
     target_id: string;
     cve_ids?: string[];
+    finding_ids?: string[];
     autonomy_mode?: AutonomyMode;
     require_backup?: boolean;
     backup_providers?: string[];
@@ -254,6 +297,7 @@ export const api = {
     }),
   createRollingWave: (payload: {
     cve_ids: string[];
+    finding_ids?: string[];
     target_ids?: string[];
     autonomy_mode?: AutonomyMode;
     require_backup?: boolean;
@@ -269,6 +313,36 @@ export const api = {
     request<{ ok: boolean; message: string; bot_username?: string }>('/api/settings/test-telegram', { method: 'POST' }),
   runFleetSweep: () =>
     request<{ ok: boolean; started: boolean; message: string }>('/api/settings/run-sweep', { method: 'POST' }),
+  getDbStats: () =>
+    request<{
+      db_size_bytes: number;
+      db_size_mb: number;
+      open_findings: number;
+      resolved_findings: number;
+      ignored_findings: number;
+      vuln_cache_rows: number;
+      scan_runs: number;
+      finished_jobs: number;
+    }>('/api/settings/db-stats'),
+  pruneDb: (payload: {
+    resolved_retention_days?: number;
+    scan_retention_days?: number;
+    clear_all_cache?: boolean;
+    vacuum?: boolean;
+  } = {}) =>
+    request<{
+      ok: boolean;
+      deleted_resolved_findings: number;
+      deleted_cache_rows: number;
+      deleted_scan_runs: number;
+      vacuumed: boolean;
+      size_before_mb: number;
+      size_after_mb: number;
+      reclaimed_mb: number;
+    }>('/api/settings/prune-db', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   exportAppBackup: (passphrase: string) =>
     request<Record<string, any>>('/api/settings/backup/export', {
       method: 'POST',

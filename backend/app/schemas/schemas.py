@@ -112,6 +112,7 @@ class TargetCreate(BaseModel):
     hypervisor_credential_id: str | None = None
     hypervisor_config: dict[str, Any] = Field(default_factory=dict)
     autonomy_mode: AutonomyMode = "plan_approval"
+    allow_auto_reboot: bool = False
     auto_remediate_policy: AutoRemediatePolicy | None = None
     tags: list[str] = Field(default_factory=list)
     health_probes: list[dict[str, Any]] = Field(default_factory=list)
@@ -128,6 +129,7 @@ class TargetUpdate(BaseModel):
     clear_hypervisor: bool = False
     hypervisor_config: dict[str, Any] | None = None
     autonomy_mode: AutonomyMode | None = None
+    allow_auto_reboot: bool | None = None
     auto_remediate_policy: AutoRemediatePolicy | None = None
     tags: list[str] | None = None
     health_probes: list[dict[str, Any]] | None = None
@@ -146,6 +148,7 @@ class TargetResponse(BaseModel):
     hypervisor_credential_id: str | None
     hypervisor_config_json: dict[str, Any]
     autonomy_mode: str
+    allow_auto_reboot: bool = False
     auto_remediate_policy_json: dict[str, Any] = Field(default_factory=dict)
     tags_json: list[str]
     health_probes_json: list[dict[str, Any]] = Field(default_factory=list)
@@ -277,6 +280,7 @@ class BackupRecordResponse(BaseModel):
 class UpgradeJobCreate(BaseModel):
     target_id: str
     cve_ids: list[str] = Field(default_factory=list)
+    finding_ids: list[str] = Field(default_factory=list)
     autonomy_mode: AutonomyMode | None = None
     require_backup: bool = False
     backup_providers: list[str] = Field(default_factory=list)
@@ -292,6 +296,7 @@ class UpgradeJobResponse(BaseModel):
     autonomy_mode: str
     status: str
     selected_cves_json: list[str]
+    selected_finding_ids_json: list[str] = Field(default_factory=list)
     user_instructions: str
     require_backup: bool
     backup_providers_json: list[str]
@@ -338,6 +343,7 @@ class JobResumeRequest(BaseModel):
 
 class RollingWaveCreate(BaseModel):
     cve_ids: list[str] = Field(default_factory=list)
+    finding_ids: list[str] = Field(default_factory=list)
     target_ids: list[str] = Field(default_factory=list)
     autonomy_mode: AutonomyMode = "plan_approval"
     require_backup: bool = False

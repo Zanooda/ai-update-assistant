@@ -185,9 +185,13 @@ export interface ExposureRow {
   name: string;
   fixable: number;
   unfixed: number;
+  critical?: number;
+  high?: number;
+  medium?: number;
+  low?: number;
 }
 
-/** Per-system horizontal stacked bars: fixable (brand) vs. no fix yet (neutral). */
+/** Per-system horizontal stacked bars: fixable (brand) vs. no fix yet (neutral), with severity counts. */
 export function ExposureBars({ rows }: { rows: ExposureRow[] }) {
   const max = Math.max(1, ...rows.map((r) => r.fixable + r.unfixed));
   return (
@@ -203,10 +207,17 @@ export function ExposureBars({ rows }: { rows: ExposureRow[] }) {
       <ul className="space-y-2.5">
         {rows.map((r) => {
           const total = r.fixable + r.unfixed;
+          const crit = r.critical || 0;
+          const high = r.high || 0;
+          const med = r.medium || 0;
+          const low = r.low || 0;
           return (
             <li key={r.id}>
-              <Link to={`/targets/${r.id}`} className="group block rounded-lg -mx-2 px-2 py-1 hover:bg-slate-50 transition-colors"
-                title={`${r.name}: ${fmt.format(r.fixable)} fixable, ${fmt.format(r.unfixed)} without a fix`}>
+              <Link
+                to={`/targets/${r.id}`}
+                className="group block rounded-lg -mx-2 px-2 py-1 hover:bg-slate-50 transition-colors"
+                title={`${r.name}: ${fmt.format(r.fixable)} fixable / ${fmt.format(total)} open (C:${crit} H:${high} M:${med} L:${low})`}
+              >
                 <div className="flex items-baseline justify-between gap-2 text-xs mb-1">
                   <span className="font-medium text-slate-800 truncate group-hover:text-brand">{r.name}</span>
                   <span className="font-mono text-slate-500 shrink-0">

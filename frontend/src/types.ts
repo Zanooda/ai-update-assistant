@@ -57,6 +57,7 @@ export interface Target {
   hypervisor_credential_id: string | null;
   hypervisor_config_json: Record<string, any>;
   autonomy_mode: AutonomyMode;
+  allow_auto_reboot?: boolean;
   auto_remediate_policy_json?: Partial<AutoRemediatePolicy>;
   tags_json: string[];
   health_probes_json?: {
@@ -189,6 +190,7 @@ export interface UpgradeJob {
   autonomy_mode: AutonomyMode;
   status: string;
   selected_cves_json: string[];
+  selected_finding_ids_json?: string[];
   user_instructions: string;
   require_backup: boolean;
   backup_providers_json: string[];

@@ -151,10 +151,12 @@ async def _apply_sqlite_column_migrations(conn) -> None:
     desired_columns: list[tuple[str, str, str]] = [
         ("targets", "health_probes_json", "JSON NOT NULL DEFAULT '[]'"),
         ("targets", "auto_remediate_policy_json", "JSON NOT NULL DEFAULT '{}'"),
+        ("targets", "allow_auto_reboot", "BOOLEAN NOT NULL DEFAULT 0"),
         ("vulnerability_findings", "is_kev", "BOOLEAN NOT NULL DEFAULT 0"),
         ("vulnerability_findings", "epss_score", "FLOAT"),
         ("upgrade_jobs", "diff_summary_json", "JSON NOT NULL DEFAULT '{}'"),
         ("upgrade_jobs", "wave_id", "VARCHAR(36)"),
+        ("upgrade_jobs", "selected_finding_ids_json", "JSON NOT NULL DEFAULT '[]'"),
     ]
     for table, col, ddl in desired_columns:
         res = await conn.execute(text(f"PRAGMA table_info({table})"))

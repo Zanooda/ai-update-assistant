@@ -96,6 +96,7 @@ class Target(Base):
     autonomy_mode: Mapped[str] = mapped_column(
         String(32), default="plan_approval", nullable=False
     )  # plan_approval, autonomous, interactive
+    allow_auto_reboot: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     auto_remediate_policy_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     tags_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     health_probes_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
@@ -257,6 +258,7 @@ class UpgradeJob(Base):
     # awaiting_approval, troubleshooting, verifying, rolling_back,
     # completed, failed, cancelled, rolled_back
     selected_cves_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    selected_finding_ids_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     user_instructions: Mapped[str] = mapped_column(Text, default="", nullable=False)
     require_backup: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     backup_providers_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)

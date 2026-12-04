@@ -104,9 +104,20 @@ export function DashboardPage() {
     () =>
       targets
         .map((t) => {
-          const open = Object.values(t.vuln_counts || {}).reduce((a, b) => a + b, 0);
-          const fixable = Object.values(t.fixable_vuln_counts || {}).reduce((a, b) => a + b, 0);
-          return { id: t.id, name: t.name, fixable, unfixed: Math.max(0, open - fixable) };
+          const vc = t.vuln_counts || {};
+          const fx = t.fixable_vuln_counts || {};
+          const open = Object.values(vc).reduce((a, b) => a + b, 0);
+          const fixable = Object.values(fx).reduce((a, b) => a + b, 0);
+          return {
+            id: t.id,
+            name: t.name,
+            fixable,
+            unfixed: Math.max(0, open - fixable),
+            critical: vc.CRITICAL || 0,
+            high: vc.HIGH || 0,
+            medium: vc.MEDIUM || 0,
+            low: vc.LOW || 0,
+          };
         })
         .sort((a, b) => b.fixable - a.fixable || b.fixable + b.unfixed - (a.fixable + a.unfixed)),
     [targets]
@@ -134,11 +145,14 @@ export function DashboardPage() {
   }
   if (!summary) return null;
 
-  const totalOpen = Object.values(summary.vulns_open).reduce((a, b) => a + b, 0);
+  const openMap = summary.vulns_open || {};
+  const totalOpen = Object.values(openMap).reduce((a, b) => a + b, 0);
   const fixable = summary.vulns_fixable || {};
   const totalFixable = Object.values(fixable).reduce((a, b) => a + b, 0);
   const critHighFixable = (fixable.CRITICAL || 0) + (fixable.HIGH || 0);
   const fc = summary.vuln_finding_counts || {};
+  const openFindings = fc.open_findings ?? totalOpen;
+  const fixableFindings = fc.fixable_findings ?? totalFixable;
 
   // Start the chart at the first day with scan data so a young installation still fills the plot.
   const firstIdx = trend.findIndex((d) => d.targets > 0);
@@ -189,7 +203,16 @@ export function DashboardPage() {
           to="/vulnerabilities"
           className="col-span-2 md:col-span-1"
         />
-        <Metric label="Open CVEs" value={fmt.format(totalOpen)} sub="unique, incl. no fix yet" to="/vulnerabilities" />
+        <Metric
+          label="Open CVEs"
+          value={fmt.format(totalOpen)}
+          sub={
+            totalOpen === 0
+              ? 'all clear'
+              : `${fmt.format(totalFixable)} fixable · ${fmt.format(Math.max(0, totalOpen - totalFixable))} no fix yet`
+          }
+          to="/vulnerabilities"
+        />
         <Metric
           label="Systems"
           value={
@@ -206,22 +229,43 @@ export function DashboardPage() {
         <Metric label="Backups" value={summary.backups_total} to="/backups" />
       </div>
 
-      {/* Fixable breakdown, only when there is something to do */}
-      {totalFixable > 0 && (
+      {/* Open & Fixable CVE breakdown by severity */}
+      {totalOpen > 0 && (
         <div className="bg-surface border border-line rounded-lg px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-xs text-slate-500">
-            <span>Fixable by severity</span>
-            {fc.fixable_findings ? <span className="font-mono">{fmt.format(fc.fixable_findings)} findings</span> : null}
-          </div>
-          <SeverityBar counts={fixable} />
-          <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs">
-            {SEVERITIES.map((s) => (
-              <span key={s.key} className="inline-flex items-center gap-1.5 text-slate-600">
-                <span className="w-2 h-2 rounded-sm" style={{ background: s.color }} />
-                {s.label}
-                <span className="font-mono text-slate-900">{fmt.format(fixable[s.key.toUpperCase()] || 0)}</span>
+            <span className="font-medium text-slate-700">Open CVEs by severity</span>
+            <span className="font-mono flex flex-wrap items-center gap-x-3 gap-y-0.5">
+              <span>
+                <strong className={totalFixable > 0 ? 'text-brand' : 'text-slate-700'}>
+                  {fmt.format(totalFixable)}
+                </strong>
+                {' / '}
+                {fmt.format(totalOpen)} unique fixable
               </span>
-            ))}
+              {openFindings > totalOpen && (
+                <span className="text-slate-400">
+                  ({fmt.format(fixableFindings)} / {fmt.format(openFindings)} findings fixable)
+                </span>
+              )}
+            </span>
+          </div>
+          <SeverityBar counts={openMap} />
+          <div className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1.5 text-xs">
+            {SEVERITIES.map((s) => {
+              const key = s.key.toUpperCase();
+              const openVal = openMap[key] || 0;
+              const fixVal = fixable[key] || 0;
+              return (
+                <span key={s.key} className="inline-flex items-center gap-1.5 text-slate-600">
+                  <span className="w-2 h-2 rounded-sm shrink-0" style={{ background: s.color }} />
+                  <span>{s.label}</span>
+                  <span className="font-mono font-medium text-slate-900">{fmt.format(openVal)}</span>
+                  <span className={`font-mono text-[11px] ${fixVal > 0 ? 'text-brand font-medium' : 'text-slate-400'}`}>
+                    ({fmt.format(fixVal)} fixable)
+                  </span>
+                </span>
+              );
+            })}
           </div>
         </div>
       )}
@@ -232,14 +276,25 @@ export function DashboardPage() {
           className="xl:col-span-2"
           title="Open findings"
           meta={
-            first && last && shown.length > 1 ? (
-              <>
-                <span className={delta > 0 ? 'text-red-700' : delta < 0 ? 'text-brand' : ''}>
-                  {delta === 0 ? '±0' : `${delta > 0 ? '+' : '−'}${fmt.format(Math.abs(delta))}`}
-                </span>{' '}
-                {since}
-              </>
-            ) : null
+            <span className="inline-flex flex-wrap items-center gap-x-2">
+              {openFindings > 0 && (
+                <span className="font-mono">
+                  <span className={fixableFindings > 0 ? 'text-brand font-medium' : 'text-slate-600'}>
+                    {fmt.format(fixableFindings)}
+                  </span>
+                  /{fmt.format(openFindings)} fixable
+                </span>
+              )}
+              {first && last && shown.length > 1 && (
+                <span>
+                  {openFindings > 0 ? '· ' : ''}
+                  <span className={delta > 0 ? 'text-red-700' : delta < 0 ? 'text-brand' : ''}>
+                    {delta === 0 ? '±0' : `${delta > 0 ? '+' : '−'}${fmt.format(Math.abs(delta))}`}
+                  </span>{' '}
+                  {since}
+                </span>
+              )}
+            </span>
           }
           action={
             <div role="radiogroup" aria-label="Time range" className="inline-flex text-xs font-mono">

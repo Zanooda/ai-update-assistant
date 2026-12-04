@@ -76,6 +76,7 @@ async def _serialize_target(db: AsyncSession, target: Target) -> TargetResponse:
         hypervisor_credential_id=target.hypervisor_credential_id,
         hypervisor_config_json=target.hypervisor_config_json or {},
         autonomy_mode=target.autonomy_mode,
+        allow_auto_reboot=bool(target.allow_auto_reboot),
         auto_remediate_policy_json=target.auto_remediate_policy_json or {},
         tags_json=target.tags_json or [],
         health_probes_json=target.health_probes_json or [],
@@ -133,6 +134,7 @@ async def create_target(
         hypervisor_credential_id=body.hypervisor_credential_id,
         hypervisor_config_json=body.hypervisor_config,
         autonomy_mode=body.autonomy_mode,
+        allow_auto_reboot=body.allow_auto_reboot,
         auto_remediate_policy_json=(body.auto_remediate_policy.model_dump() if body.auto_remediate_policy else {}),
         tags_json=body.tags,
         health_probes_json=body.health_probes,
@@ -244,6 +246,8 @@ async def update_target(
             target.hypervisor_config_json = body.hypervisor_config
     if body.autonomy_mode is not None:
         target.autonomy_mode = body.autonomy_mode
+    if body.allow_auto_reboot is not None:
+        target.allow_auto_reboot = body.allow_auto_reboot
     if body.auto_remediate_policy is not None:
         target.auto_remediate_policy_json = body.auto_remediate_policy.model_dump()
     if body.tags is not None:
@@ -440,7 +444,7 @@ async def list_target_vulnerabilities(
                 sev_rank,
                 VulnerabilityFinding.epss_score.desc().nulls_last(),
                 VulnerabilityFinding.cve_id.desc(),
-            ).limit(500)
+            ).limit(2000)
         )
     ).scalars().all()
     from app.api.vulnerabilities import enrich_vulnerabilities_with_k8s

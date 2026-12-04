@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.connectors.base import ConnectorRegistry
 from app.core.config import Settings, get_settings
 from app.core.database import get_session_factory
+from app.core.maintenance import prune_database
 from app.core.vault import CredentialVault
 from app.models.models import AppSetting, SoftwareItem, Target, VulnerabilityFinding
 from app.scanners.auto_remediate import maybe_trigger_auto_remediation
@@ -46,6 +47,7 @@ class PeriodicScanScheduler:
         self.last_run_at: datetime | None = None
         self.next_run_at: datetime | None = None
         self.last_summary: dict[str, Any] = {}
+        self._last_prune_at: datetime | None = None
         self._sweep_notifier: Any = None
 
     def set_sweep_notifier(self, notifier: Any) -> None:
@@ -101,6 +103,22 @@ class PeriodicScanScheduler:
                         self.next_run_at = self.last_run_at + timedelta(minutes=interval_min)
                 else:
                     self.next_run_at = None
+
+                # Run automatic database retention pruning once every 24 hours
+                now_prune = datetime.now(timezone.utc)
+                if self._last_prune_at is None or (now_prune - self._last_prune_at) >= timedelta(hours=24):
+                    try:
+                        await prune_database(
+                            session_factory=sf,
+                            settings=settings,
+                            resolved_retention_days=14,
+                            cache_ttl_hours=max(24, settings.vuln_cache_ttl_hours * 2),
+                            scan_retention_days=95,
+                            vacuum=True,
+                        )
+                        self._last_prune_at = now_prune
+                    except Exception:
+                        logger.exception("Scheduled database pruning failed")
             except asyncio.CancelledError:
                 raise
             except Exception:

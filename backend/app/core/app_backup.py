@@ -153,6 +153,7 @@ async def export_encrypted_backup(
             "hypervisor_credential_id": t.hypervisor_credential_id,
             "hypervisor_config_json": t.hypervisor_config_json or {},
             "autonomy_mode": t.autonomy_mode,
+            "allow_auto_reboot": bool(t.allow_auto_reboot),
             "auto_remediate_policy_json": t.auto_remediate_policy_json or {},
             "tags_json": t.tags_json or [],
             "health_probes_json": t.health_probes_json or [],
@@ -318,6 +319,7 @@ async def restore_encrypted_backup(
             existing.hypervisor_credential_id = _map_cred(item.get("hypervisor_credential_id"))
             existing.hypervisor_config_json = dict(item.get("hypervisor_config_json") or {})
             existing.autonomy_mode = str(item.get("autonomy_mode") or "plan_approval")
+            existing.allow_auto_reboot = bool(item.get("allow_auto_reboot", False))
             existing.auto_remediate_policy_json = dict(item.get("auto_remediate_policy_json") or {})
             existing.tags_json = list(item.get("tags_json") or [])
             existing.health_probes_json = list(item.get("health_probes_json") or [])
@@ -333,6 +335,7 @@ async def restore_encrypted_backup(
                 hypervisor_credential_id=_map_cred(item.get("hypervisor_credential_id")),
                 hypervisor_config_json=dict(item.get("hypervisor_config_json") or {}),
                 autonomy_mode=str(item.get("autonomy_mode") or "plan_approval"),
+                allow_auto_reboot=bool(item.get("allow_auto_reboot", False)),
                 auto_remediate_policy_json=dict(item.get("auto_remediate_policy_json") or {}),
                 tags_json=list(item.get("tags_json") or []),
                 health_probes_json=list(item.get("health_probes_json") or []),

@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Database,
   Download,
   Lock,
   MessageCircle,
@@ -76,6 +77,17 @@ export function SettingsPage() {
   const [changingPw, setChangingPw] = useState(false);
   const [pwMsg, setPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Database maintenance & pruning state
+  const [dbStats, setDbStats] = useState<Awaited<ReturnType<typeof api.getDbStats>> | null>(null);
+  const [pruneResolvedDays, setPruneResolvedDays] = useState('0');
+  const [pruneClearCache, setPruneClearCache] = useState(false);
+  const [pruningDb, setPruningDb] = useState(false);
+  const [pruneMsg, setPruneMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const loadDbStats = () => {
+    api.getDbStats().then(setDbStats).catch(() => {});
+  };
+
   const loadSettings = () => {
     api.getSettings().then((s) => {
       setSettings(s);
@@ -103,6 +115,7 @@ export function SettingsPage() {
 
   useEffect(() => {
     loadSettings();
+    loadDbStats();
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -935,6 +948,109 @@ export function SettingsPage() {
           </button>
         </div>
       </form>
+
+      {/* Database Maintenance & Pruning */}
+      <div className="p-6 rounded-xl bg-surface border border-line shadow-card space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <Database className="w-4 h-4 text-brand" />
+            Database Maintenance &amp; Pruning
+          </h2>
+          {dbStats && (
+            <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-line">
+              DB size: {dbStats.db_size_mb.toFixed(1)} MB
+            </span>
+          )}
+        </div>
+        <p className="text-xs text-slate-500">
+          Automatic daily pruning removes resolved findings older than 14 days, expired/bloated OSV cache entries, and scans older than 95 days, then compacts SQLite. You can also run a manual cleanup here.
+        </p>
+
+        {dbStats && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-line">
+              <div className="text-slate-500">Open findings</div>
+              <div className="font-mono font-semibold text-slate-900 mt-0.5">{dbStats.open_findings.toLocaleString()}</div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-line">
+              <div className="text-slate-500">Resolved findings</div>
+              <div className="font-mono font-semibold text-slate-900 mt-0.5">{dbStats.resolved_findings.toLocaleString()}</div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-line">
+              <div className="text-slate-500">OSV cache entries</div>
+              <div className="font-mono font-semibold text-slate-900 mt-0.5">{dbStats.vuln_cache_rows.toLocaleString()}</div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-line">
+              <div className="text-slate-500">Scan runs</div>
+              <div className="font-mono font-semibold text-slate-900 mt-0.5">{dbStats.scan_runs.toLocaleString()}</div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            value={pruneResolvedDays}
+            onChange={(e) => setPruneResolvedDays(e.target.value)}
+            aria-label="Resolved findings retention"
+            className="px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
+          >
+            <option value="0">Delete ALL resolved findings</option>
+            <option value="7">Delete resolved older than 7 days</option>
+            <option value="14">Delete resolved older than 14 days</option>
+            <option value="30">Delete resolved older than 30 days</option>
+          </select>
+
+          <label className="flex items-center gap-2 text-xs text-slate-700 px-3 py-2 rounded-lg bg-surface border border-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={pruneClearCache}
+              onChange={(e) => setPruneClearCache(e.target.checked)}
+            />
+            Clear entire OSV cache
+          </label>
+
+          <button
+            type="button"
+            disabled={pruningDb}
+            onClick={async () => {
+              setPruningDb(true);
+              setPruneMsg(null);
+              try {
+                const res = await api.pruneDb({
+                  resolved_retention_days: Number(pruneResolvedDays),
+                  clear_all_cache: pruneClearCache,
+                  vacuum: true,
+                });
+                setPruneMsg({
+                  ok: true,
+                  text: `Pruned ${res.deleted_resolved_findings.toLocaleString()} resolved findings, ${res.deleted_cache_rows.toLocaleString()} cache entries, and ${res.deleted_scan_runs.toLocaleString()} old scans. DB: ${res.size_before_mb} MB → ${res.size_after_mb} MB (reclaimed ${res.reclaimed_mb} MB).`,
+                });
+                loadDbStats();
+              } catch (err: any) {
+                setPruneMsg({ ok: false, text: err?.message || 'Database prune failed' });
+              } finally {
+                setPruningDb(false);
+              }
+            }}
+            className="px-4 py-2 rounded-lg btn-primary disabled:opacity-50 text-xs font-semibold text-white"
+          >
+            {pruningDb ? 'Pruning & Compacting...' : 'Prune & Compact Database'}
+          </button>
+        </div>
+
+        {pruneMsg && (
+          <div
+            className={`p-3 rounded-lg text-xs border flex items-center gap-2 ${
+              pruneMsg.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-red-50 border-red-200 text-red-700'
+            }`}
+          >
+            {pruneMsg.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
+            <span>{pruneMsg.text}</span>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

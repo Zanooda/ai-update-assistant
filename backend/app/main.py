@@ -109,7 +109,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Total-Count"],
+        expose_headers=["X-Total-Count", "X-Unique-Cves", "X-Severity-Counts"],
     )
 
     application.include_router(auth.router)

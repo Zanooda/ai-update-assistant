@@ -14,7 +14,8 @@ from app.api.deps import get_vault
 from app.core.app_backup import export_encrypted_backup, restore_encrypted_backup
 from app.core.auth import get_current_user
 from app.core.config import Settings, get_settings
-from app.core.database import get_db
+from app.core.database import get_db, get_session_factory
+from app.core.maintenance import get_db_stats, prune_database
 from app.core.scheduler import load_schedule_config, periodic_scheduler
 from app.core.telegram_bot import load_telegram_config, telegram_bot
 from app.core.vault import CredentialVault, mask_secret
@@ -368,3 +369,33 @@ async def restore_app_backup(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get("/settings/db-stats")
+async def get_database_stats(
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _: User = Depends(get_current_user),
+) -> dict:
+    return await get_db_stats(db, settings)
+
+
+@router.post("/settings/prune-db")
+async def trigger_database_prune(
+    body: dict | None = None,
+    settings: Settings = Depends(get_settings),
+    _: User = Depends(get_current_user),
+) -> dict:
+    payload = body or {}
+    resolved_days = max(0, int(payload.get("resolved_retention_days", 0)))
+    scan_days = max(7, int(payload.get("scan_retention_days", 95)))
+    clear_cache = bool(payload.get("clear_all_cache", False))
+    vacuum = bool(payload.get("vacuum", True))
+    return await prune_database(
+        session_factory=get_session_factory(),
+        settings=settings,
+        resolved_retention_days=resolved_days,
+        scan_retention_days=scan_days,
+        clear_all_cache=clear_cache,
+        vacuum=vacuum,
+    )

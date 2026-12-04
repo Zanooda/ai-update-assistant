@@ -476,7 +476,7 @@ async def test_reboot_disconnect_waits_for_reconnect_and_completes(db_session_fa
             return ConnectionCheckResult(ok=True, message="Back online")
 
     async with db_session_factory() as db:
-        t = Target(name="reboot-host", target_type="linux_ssh", autonomy_mode="autonomous")
+        t = Target(name="reboot-host", target_type="linux_ssh", autonomy_mode="autonomous", allow_auto_reboot=True)
         db.add(t)
         await db.flush()
         j = UpgradeJob(target_id=t.id, autonomy_mode="autonomous", status="queued", require_backup=False)
@@ -1298,3 +1298,459 @@ async def test_jobs_pagination_and_delete_endpoints(db_session_factory, test_set
         r_after = await client.get("/api/jobs", headers=headers)
         assert r_after.headers.get("X-Total-Count") == "2"
         assert {j["id"] for j in r_after.json()} == {"pg-j3", "pg-j4"}
+
+
+@pytest.mark.asyncio
+async def test_finding_id_scope_excludes_unrelated_workloads_sharing_same_cve(
+    db_session_factory, test_settings, test_vault, monkeypatch
+):
+    """Scoping a job by finding_ids must exclude other K8s workloads even when they share the exact same CVE ID."""
+    from types import SimpleNamespace
+
+    from app.agent.engine import AIUpgradeRunner, ActiveJobHandle
+    from app.connectors.base import ConnectorRegistry, HealthCheckResult, InventorySnapshot
+    from app.models.models import SoftwareItem, Target, UpgradeJob, VulnerabilityFinding
+
+    captured_prompts: list[list[dict]] = []
+
+    class FakeCompletions:
+        async def create(self, **kwargs):
+            captured_prompts.append(kwargs["messages"])
+            if len(captured_prompts) == 1:
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content="# Keycloak Plan", tool_calls=None))]
+                )
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="Done",
+                            tool_calls=[
+                                SimpleNamespace(
+                                    id="tc-kc-1",
+                                    function=SimpleNamespace(
+                                        name="finish_upgrade",
+                                        arguments=json.dumps({"status": "completed", "summary": "Patched keycloak"}),
+                                    ),
+                                )
+                            ],
+                        )
+                    )
+                ]
+            )
+
+    fake_openai = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+
+    class DummyConn:
+        def build_agent_context(self) -> str:
+            return "Target 'prod-k8s' (Kubernetes)"
+
+        async def collect_inventory(self) -> InventorySnapshot:
+            return InventorySnapshot(os_info={"pretty_name": "Kubernetes"}, items=[])
+
+        async def check_health(self, services=None) -> HealthCheckResult:
+            return HealthCheckResult(healthy=True, summary="ok", checks=[])
+
+    monkeypatch.setattr(ConnectorRegistry, "create", lambda *a, **kw: DummyConn())
+
+    async with db_session_factory() as db:
+        t = Target(id="scope-k8s-1", name="prod-k8s", target_type="kubernetes", status="online")
+        db.add(t)
+        sw_kc = SoftwareItem(
+            id="sw-kc-1",
+            target_id=t.id,
+            name="quay.io/keycloak/keycloak",
+            version="24.0.1",
+            ecosystem="DockerImage",
+            source_type="k8s_workload",
+            metadata_json={"kind": "Deployment", "namespace": "auth", "workload_name": "keycloak", "helm_release": "keycloak"},
+        )
+        sw_pay = SoftwareItem(
+            id="sw-pay-1",
+            target_id=t.id,
+            name="registry.example/payments-api",
+            version="1.2.0",
+            ecosystem="DockerImage",
+            source_type="k8s_workload",
+            metadata_json={"kind": "Deployment", "namespace": "billing", "workload_name": "payments-api"},
+        )
+        db.add_all([sw_kc, sw_pay])
+        db.add_all(
+            [
+                VulnerabilityFinding(
+                    id="finding-kc-1",
+                    target_id=t.id,
+                    software_item_id=sw_kc.id,
+                    cve_id="CVE-2026-SHARED-1",
+                    package_name="quay.io/keycloak/keycloak:24.0.1 (openssl)",
+                    installed_version="24.0.1",
+                    fixed_version="26.0.0",
+                    ecosystem="Red Hat",
+                    severity="HIGH",
+                    summary="Shared OpenSSL issue",
+                    source_engine="trivy",
+                    status="open",
+                ),
+                VulnerabilityFinding(
+                    id="finding-pay-1",
+                    target_id=t.id,
+                    software_item_id=sw_pay.id,
+                    cve_id="CVE-2026-SHARED-1",
+                    package_name="registry.example/payments-api:1.2.0 (openssl)",
+                    installed_version="1.2.0",
+                    fixed_version="1.3.0",
+                    ecosystem="Debian",
+                    severity="HIGH",
+                    summary="Shared OpenSSL issue",
+                    source_engine="trivy",
+                    status="open",
+                ),
+            ]
+        )
+        job = UpgradeJob(
+            id="job-scope-kc",
+            target_id=t.id,
+            autonomy_mode="autonomous",
+            require_backup=False,
+            selected_cves_json=["CVE-2026-SHARED-1"],
+            selected_finding_ids_json=["finding-kc-1"],
+            status="queued",
+        )
+        db.add(job)
+        await db.commit()
+
+    runner = AIUpgradeRunner(
+        "job-scope-kc",
+        ActiveJobHandle(job_id="job-scope-kc"),
+        session_factory=db_session_factory,
+        vault=test_vault,
+        settings=test_settings,
+        openai_client=fake_openai,
+    )
+    await runner.run()
+
+    assert len(captured_prompts) == 2
+    for msgs in captured_prompts:
+        joined = "\n".join(str(m.get("content", "")) for m in msgs)
+        assert "STRICT WORKLOAD / PACKAGE SCOPE" in joined
+        assert "Deployment/auth/keycloak (helm=keycloak)" in joined
+        assert "payments-api" not in joined
+        assert "billing" not in joined
+
+
+@pytest.mark.asyncio
+async def test_reboot_requires_approval_when_auto_reboot_disabled(db_session_factory, test_vault, test_settings):
+    """When allow_auto_reboot is False, attempting a reboot command must pause for operator reboot permission."""
+    from app.agent.engine import ApprovalDecision, _build_system_prompt
+
+    prompt_disabled = _build_system_prompt("Target 'prod-01'", "plan_approval", False, allow_auto_reboot=False)
+    prompt_enabled = _build_system_prompt("Target 'prod-01'", "plan_approval", False, allow_auto_reboot=True)
+    assert "Pre-approved reboots: DISABLED" in prompt_disabled
+    assert "Pre-approved reboots: ENABLED" in prompt_enabled
+
+    async with db_session_factory() as db:
+        t = Target(name="no-auto-reboot-host", target_type="linux_ssh", autonomy_mode="autonomous", allow_auto_reboot=False)
+        db.add(t)
+        await db.flush()
+        j = UpgradeJob(target_id=t.id, autonomy_mode="autonomous", status="queued", require_backup=False)
+        db.add(j)
+        await db.commit()
+        job_id = j.id
+
+    executed_commands: list[str] = []
+
+    class _TrackingConnector(_FakeConnector):
+        async def execute_command(self, command, timeout=180, sudo=False, stream_callback=None):
+            executed_commands.append(command)
+            return await super().execute_command(command, timeout=timeout, sudo=sudo, stream_callback=stream_callback)
+
+    scripted_llm = _ScriptedOpenAIClient(
+        [
+            _make_completion("## Plan\nUpgrade kernel."),
+            _make_completion(
+                "Attempting reboot.",
+                [{"id": "rb-ask-1", "name": "run_command", "arguments": {"command": "sudo reboot", "reason": "Activate new kernel"}}],
+            ),
+            _make_completion(
+                "Reboot declined by operator; finishing without reboot.",
+                [{"id": "rb-ask-2", "name": "finish_upgrade", "arguments": {"status": "completed", "summary": "Upgraded kernel; reboot deferred per operator"}}],
+            ),
+        ]
+    )
+
+    mgr = AIUpgradeManager()
+    with patch("app.agent.engine.ConnectorRegistry.create", side_effect=lambda target, db, vault: _TrackingConnector(target, db, vault)):
+        handle = mgr.start_job(
+            job_id,
+            vault=test_vault,
+            settings=test_settings,
+            session_factory=db_session_factory,
+            openai_client=scripted_llm,  # type: ignore[arg-type]
+        )
+        # Wait until the reboot guardrail pauses the job for approval
+        for _ in range(100):
+            if handle.awaiting_approval:
+                break
+            await asyncio.sleep(0.02)
+        assert handle.awaiting_approval is True
+
+        async with db_session_factory() as check_db:
+            paused_job = (await check_db.execute(select(UpgradeJob).where(UpgradeJob.id == job_id))).scalar_one()
+            assert paused_job.status == "awaiting_approval"
+            assert (paused_job.pending_action_json or {}).get("title") == "Reboot Permission Required"
+
+        # Operator declines reboot
+        assert mgr.submit_approval(job_id, ApprovalDecision(approved=False, feedback="Defer reboot to maintenance window"))
+        assert handle.task is not None
+        await asyncio.wait_for(handle.task, timeout=10)
+
+    # Reboot command must NOT have been executed
+    assert not any("reboot" in c for c in executed_commands)
+    async with db_session_factory() as check_db:
+        done_job = (await check_db.execute(select(UpgradeJob).where(UpgradeJob.id == job_id))).scalar_one()
+        assert done_job.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_vuln_explorer_pagination_and_consistent_fixable_severity(db_session_factory, test_settings, test_vault):
+    """CVE Explorer headers (X-Total-Count, X-Unique-Cves, X-Severity-Counts) must match Overview's fixable counts."""
+    import httpx
+
+    from app.api.deps import get_vault
+    from app.api.vulnerabilities import summarize_unique_vulns
+    from app.core.config import get_settings
+    from app.core.database import get_db
+    from app.main import create_app
+    from app.models.models import Target, VulnerabilityFinding
+
+    async with db_session_factory() as db:
+        t1 = Target(id="vp-t1", name="host-a", target_type="linux_ssh", status="online")
+        t2 = Target(id="vp-t2", name="host-b", target_type="docker_host", status="online")
+        db.add_all([t1, t2])
+        db.add_all(
+            [
+                # CVE-1: fixable MEDIUM on t1, unfixed HIGH on t2 -> open HIGH, fixable MEDIUM!
+                VulnerabilityFinding(id="vf1", target_id=t1.id, cve_id="CVE-2026-1", package_name="pkg-a", installed_version="1.0", fixed_version="1.1", ecosystem="Debian", severity="MEDIUM", summary="", source_engine="osv", status="open"),
+                VulnerabilityFinding(id="vf2", target_id=t2.id, cve_id="CVE-2026-1", package_name="img-b", installed_version="1.0", fixed_version=None, ecosystem="alpine", severity="HIGH", summary="", source_engine="trivy", status="open"),
+                # CVE-2: 2 fixable CRITICAL rows across t1 & t2 -> 1 unique fixable CRITICAL
+                VulnerabilityFinding(id="vf3", target_id=t1.id, cve_id="CVE-2026-2", package_name="openssl", installed_version="3.0", fixed_version="3.1", ecosystem="Debian", severity="CRITICAL", summary="", source_engine="osv", status="open"),
+                VulnerabilityFinding(id="vf4", target_id=t2.id, cve_id="CVE-2026-2", package_name="openssl", installed_version="3.0", fixed_version="3.1", ecosystem="alpine", severity="CRITICAL", summary="", source_engine="trivy", status="open"),
+                # CVE-3: fixable HIGH
+                VulnerabilityFinding(id="vf5", target_id=t1.id, cve_id="CVE-2026-3", package_name="curl", installed_version="8.0", fixed_version="8.1", ecosystem="Debian", severity="HIGH", summary="", source_engine="osv", status="open"),
+            ]
+        )
+        await db.commit()
+
+        open_by_sev, fixable_by_sev, _ = await summarize_unique_vulns(db)
+        assert open_by_sev == {"CRITICAL": 1, "HIGH": 2, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+        assert fixable_by_sev == {"CRITICAL": 1, "HIGH": 1, "MEDIUM": 1, "LOW": 0, "UNKNOWN": 0}
+
+    app = create_app()
+
+    async def _override_db():
+        async with db_session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_settings] = lambda: test_settings
+    app.dependency_overrides[get_vault] = lambda: test_vault
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        r_setup = await client.post("/api/auth/setup", json={"username": "admin", "password": "strongpassword123"})
+        headers = {"Authorization": f"Bearer {r_setup.json()['access_token']}"}
+
+        # Page 1 with limit=2 over 4 fixable rows -> headers still report all 4 rows, 3 unique CVEs, exact severity breakdown
+        r = await client.get("/api/vulnerabilities", params={"fixable_only": "true", "limit": 2, "offset": 0}, headers=headers)
+        assert r.status_code == 200
+        assert len(r.json()) == 2
+        assert r.headers.get("X-Total-Count") == "4"
+        assert r.headers.get("X-Unique-Cves") == "3"
+        assert json.loads(r.headers["X-Severity-Counts"]) == fixable_by_sev
+
+        # Page 2 returns remaining 2 rows
+        r2 = await client.get("/api/vulnerabilities", params={"fixable_only": "true", "limit": 2, "offset": 2}, headers=headers)
+        assert r2.status_code == 200
+        assert len(r2.json()) == 2
+
+
+def test_compact_osv_advisory_strips_bloat_and_preserves_scanner_fields():
+    """compact_osv_advisory must drop giant unused arrays while preserving 100% of fields used by OSVScanner."""
+    from app.scanners.osv import (
+        _extract_fixed_version,
+        _extract_severity_and_score,
+        _has_affected_entry,
+        _pick_primary_cve,
+        compact_osv_advisory,
+    )
+
+    bloated = {
+        "id": "UBUNTU-CVE-2026-42424",
+        "aliases": ["CVE-2026-42424", "GHSA-xxxx-yyyy-zzzz"],
+        "summary": "Linux kernel privilege escalation",
+        "details": "A" * 2000,
+        "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"}],
+        "database_specific": {"severity": "HIGH", "unrelated_blob": "Z" * 5000},
+        "references": [{"type": "ADVISORY", "url": f"https://example.org/ref/{i}"} for i in range(25)],
+        "affected": [
+            {
+                "package": {"name": "linux", "ecosystem": "Ubuntu:24.04:LTS", "purl": "pkg:deb/ubuntu/linux"},
+                "ranges": [
+                    {
+                        "type": "ECOSYSTEM",
+                        "events": [{"introduced": "0"}, {"fixed": "6.8.0-55.57"}],
+                    }
+                ],
+                "versions": [f"6.8.0-{i}.1" for i in range(5000)],
+                "ecosystem_specific": {
+                    "ubuntu_priority": "high",
+                    "binaries": [{f"linux-image-{i}": f"6.8.0-{i}"} for i in range(2000)],
+                },
+            }
+        ],
+    }
+
+    raw_size = len(json.dumps(bloated))
+    compacted = compact_osv_advisory(bloated)
+    compact_size = len(json.dumps(compacted))
+
+    assert raw_size > 100_000
+    assert compact_size < 2_000
+    assert "versions" not in compacted["affected"][0]
+    assert "binaries" not in (compacted["affected"][0].get("ecosystem_specific") or {})
+
+    # Scanner helper functions must produce identical outputs before & after compaction
+    assert _pick_primary_cve(compacted) == _pick_primary_cve(bloated)
+    assert _extract_severity_and_score(compacted) == _extract_severity_and_score(bloated)
+    assert _extract_fixed_version(compacted, "linux", "Ubuntu:24.04") == _extract_fixed_version(bloated, "linux", "Ubuntu:24.04")
+    assert _extract_fixed_version(compacted, "linux", "Ubuntu:24.04") == "6.8.0-55.57"
+    assert _has_affected_entry(compacted, "linux", "Ubuntu:24.04") is True
+
+
+@pytest.mark.asyncio
+async def test_database_pruning_stats_vacuum_and_api(tmp_path, test_vault, monkeypatch):
+    """DB pruning removes old resolved findings, expired/bloated cache rows, and old scans while running VACUUM."""
+    from datetime import datetime, timedelta, timezone
+    import httpx
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.api import settings as settings_api
+    from app.api.deps import get_vault
+    from app.core.config import Settings, get_settings
+    from app.core.database import Base, get_db
+    from app.main import create_app
+    from app.models.models import ScanRun, Target, VulnCache, VulnerabilityFinding
+
+    db_file = tmp_path / "prune_test.db"
+    file_settings = Settings(
+        data_dir=tmp_path,
+        database_url=f"sqlite+aiosqlite:///{db_file}",
+        vault_master_key="test-master-key-for-unit-tests-0123456789",
+        jwt_secret="test-jwt-secret-for-unit-tests-0123456789",
+        ai_base_url="http://mock-llm.local/v1",
+        ai_api_key="test-key",
+        ai_model="mock-model",
+    )
+    engine = create_async_engine(file_settings.database_url, future=True)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    file_sf = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+
+    now = datetime.now(timezone.utc)
+    try:
+        async with file_sf() as db:
+            t1 = Target(id="pr-t1", name="srv-1", target_type="linux_ssh", status="online")
+            t2 = Target(id="pr-t2", name="srv-2", target_type="linux_ssh", status="online")
+            db.add_all([t1, t2])
+            db.add_all(
+                [
+                    VulnerabilityFinding(id="f-open", target_id=t1.id, cve_id="CVE-2026-1", package_name="openssl", installed_version="3.0", ecosystem="Debian", severity="HIGH", summary="", source_engine="osv", status="open"),
+                    VulnerabilityFinding(id="f-ign", target_id=t1.id, cve_id="CVE-2026-2", package_name="curl", installed_version="8.0", ecosystem="Debian", severity="LOW", summary="", source_engine="osv", status="ignored"),
+                    VulnerabilityFinding(id="f-res-new", target_id=t1.id, cve_id="CVE-2026-3", package_name="zlib", installed_version="1.0", ecosystem="Debian", severity="MEDIUM", summary="", source_engine="osv", status="resolved", resolved_at=now - timedelta(days=2)),
+                    VulnerabilityFinding(id="f-res-old", target_id=t1.id, cve_id="CVE-2026-4", package_name="zlib", installed_version="1.0", ecosystem="Debian", severity="MEDIUM", summary="", source_engine="osv", status="resolved", resolved_at=now - timedelta(days=30)),
+                    VulnerabilityFinding(id="f-res-none", target_id=t1.id, cve_id="CVE-2026-5", package_name="zlib", installed_version="1.0", ecosystem="Debian", severity="MEDIUM", summary="", source_engine="osv", status="resolved", resolved_at=None),
+                ]
+            )
+            db.add_all(
+                [
+                    VulnCache(cache_key="osv:compact-fresh", payload_json={"id": "compact"}, fetched_at=now),
+                    VulnCache(cache_key="osv:expired", payload_json={"id": "expired"}, fetched_at=now - timedelta(hours=72)),
+                    VulnCache(cache_key="osv:bloated-fresh", payload_json={"id": "bloated", "pad": "X" * 100_000}, fetched_at=now),
+                ]
+            )
+            db.add_all(
+                [
+                    ScanRun(id="sr-t1-old", target_id=t1.id, status="completed", started_at=now - timedelta(days=120)),
+                    ScanRun(id="sr-t1-new", target_id=t1.id, status="completed", started_at=now - timedelta(days=10)),
+                    # Target 2's ONLY scan is >95 days old — must be preserved as latest scan for t2!
+                    ScanRun(id="sr-t2-only", target_id=t2.id, status="completed", started_at=now - timedelta(days=120)),
+                ]
+            )
+            await db.commit()
+
+        app = create_app()
+
+        async def _override_db():
+            async with file_sf() as session:
+                yield session
+
+        app.dependency_overrides[get_db] = _override_db
+        app.dependency_overrides[get_settings] = lambda: file_settings
+        app.dependency_overrides[get_vault] = lambda: test_vault
+        monkeypatch.setattr(settings_api, "get_session_factory", lambda: file_sf)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            r_setup = await client.post("/api/auth/setup", json={"username": "admin", "password": "strongpassword123"})
+            headers = {"Authorization": f"Bearer {r_setup.json()['access_token']}"}
+
+            r_stats = await client.get("/api/settings/db-stats", headers=headers)
+            assert r_stats.status_code == 200
+            st = r_stats.json()
+            assert st["db_size_bytes"] > 0
+            assert st["open_findings"] == 1
+            assert st["resolved_findings"] == 3
+            assert st["ignored_findings"] == 1
+            assert st["vuln_cache_rows"] == 3
+            assert st["scan_runs"] == 3
+
+            # Prune with 14-day retention: drops f-res-old & f-res-none, expired & bloated cache, sr-t1-old, and runs VACUUM
+            r_prune = await client.post(
+                "/api/settings/prune-db",
+                json={"resolved_retention_days": 14, "scan_retention_days": 95, "clear_all_cache": False, "vacuum": True},
+                headers=headers,
+            )
+            assert r_prune.status_code == 200
+            pr = r_prune.json()
+            assert pr["ok"] is True
+            assert pr["deleted_resolved_findings"] == 2
+            assert pr["deleted_cache_rows"] == 2
+            assert pr["deleted_scan_runs"] == 1
+            assert pr["vacuumed"] is True
+
+            # Verify exact survivors
+            async with file_sf() as check_db:
+                remaining_f = set((await check_db.execute(select(VulnerabilityFinding.id))).scalars().all())
+                remaining_c = set((await check_db.execute(select(VulnCache.cache_key))).scalars().all())
+                remaining_s = set((await check_db.execute(select(ScanRun.id))).scalars().all())
+                assert remaining_f == {"f-open", "f-ign", "f-res-new"}
+                assert remaining_c == {"osv:compact-fresh"}
+                assert remaining_s == {"sr-t1-new", "sr-t2-only"}
+
+            # Second prune with resolved_retention_days=0 and clear_all_cache=True wipes remaining resolved + cache, preserving open/ignored
+            r_prune2 = await client.post(
+                "/api/settings/prune-db",
+                json={"resolved_retention_days": 0, "clear_all_cache": True, "vacuum": True},
+                headers=headers,
+            )
+            assert r_prune2.status_code == 200
+            pr2 = r_prune2.json()
+            assert pr2["deleted_resolved_findings"] == 1
+            assert pr2["deleted_cache_rows"] == 1
+
+            r_stats2 = await client.get("/api/settings/db-stats", headers=headers)
+            st2 = r_stats2.json()
+            assert st2["open_findings"] == 1
+            assert st2["ignored_findings"] == 1
+            assert st2["resolved_findings"] == 0
+            assert st2["vuln_cache_rows"] == 0
+    finally:
+        await engine.dispose()

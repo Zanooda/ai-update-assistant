@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import String, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,11 +37,12 @@ async def summarize_unique_vulns(
         else_=5,
     )
     fix_flag = case((VulnerabilityFinding.fixed_version.is_not(None), 1), else_=0)
+    fixable_sev_rank = case((VulnerabilityFinding.fixed_version.is_not(None), sev_rank), else_=None)
 
     q = select(
         VulnerabilityFinding.cve_id,
         func.min(sev_rank),
-        func.max(fix_flag),
+        func.min(fixable_sev_rank),
         func.count(),
         func.sum(fix_flag),
     ).where(VulnerabilityFinding.status == "open")
@@ -52,11 +54,12 @@ async def summarize_unique_vulns(
     fixable_by_sev = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
     open_findings = 0
     fixable_findings = 0
-    for _cve_id, best_rank, any_fixable, f_cnt, fix_cnt in rows:
+    for _cve_id, best_rank, best_fix_rank, f_cnt, fix_cnt in rows:
         sev = _RANK_TO_SEVERITY.get(int(best_rank or 5), "UNKNOWN")
         open_by_sev[sev] += 1
-        if int(any_fixable or 0) > 0:
-            fixable_by_sev[sev] += 1
+        if best_fix_rank is not None:
+            fix_sev = _RANK_TO_SEVERITY.get(int(best_fix_rank), "UNKNOWN")
+            fixable_by_sev[fix_sev] += 1
         open_findings += int(f_cnt or 0)
         fixable_findings += int(fix_cnt or 0)
 
@@ -206,26 +209,29 @@ async def enrich_vulnerabilities_with_k8s(
 
 @router.get("", response_model=list[VulnerabilityResponse])
 async def list_fleet_vulnerabilities(
+    response: Response,
     status_filter: str = "open",
     severity: str | None = None,
     search: str | None = None,
     target_id: str | None = None,
     fixable_only: bool = False,
     kev_only: bool = False,
+    limit: int = Query(default=500, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> list[VulnerabilityResponse]:
-    q = select(VulnerabilityFinding, Target.name).join(Target, Target.id == VulnerabilityFinding.target_id)
+    filters: list = []
     if status_filter != "all":
-        q = q.where(VulnerabilityFinding.status == status_filter)
+        filters.append(VulnerabilityFinding.status == status_filter)
     if severity:
-        q = q.where(VulnerabilityFinding.severity == severity.upper())
+        filters.append(VulnerabilityFinding.severity == severity.upper())
     if target_id:
-        q = q.where(VulnerabilityFinding.target_id == target_id)
+        filters.append(VulnerabilityFinding.target_id == target_id)
     if fixable_only:
-        q = q.where(VulnerabilityFinding.fixed_version.is_not(None))
+        filters.append(VulnerabilityFinding.fixed_version.is_not(None))
     if kev_only:
-        q = q.where(VulnerabilityFinding.is_kev.is_(True))
+        filters.append(VulnerabilityFinding.is_kev.is_(True))
     if search:
         like = f"%{search}%"
         search_clauses = [
@@ -234,7 +240,7 @@ async def list_fleet_vulnerabilities(
             VulnerabilityFinding.summary.ilike(like),
         ]
         search_clauses.extend(await build_k8s_search_clauses(db, like, target_id=target_id))
-        q = q.where(or_(*search_clauses))
+        filters.append(or_(*search_clauses))
 
     sev_rank = case(
         (VulnerabilityFinding.severity == "CRITICAL", 1),
@@ -243,6 +249,33 @@ async def list_fleet_vulnerabilities(
         (VulnerabilityFinding.severity == "LOW", 4),
         else_=5,
     )
+
+    # Exact fleet-wide totals & unique CVE severity breakdown before pagination
+    agg_q = (
+        select(
+            VulnerabilityFinding.cve_id,
+            func.min(sev_rank),
+            func.count(),
+        )
+        .select_from(VulnerabilityFinding)
+        .join(Target, Target.id == VulnerabilityFinding.target_id)
+    )
+    for clause in filters:
+        agg_q = agg_q.where(clause)
+    agg_rows = (await db.execute(agg_q.group_by(VulnerabilityFinding.cve_id))).all()
+    total_rows = 0
+    sev_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+    for _cid, best_rank, cnt in agg_rows:
+        total_rows += int(cnt or 0)
+        sev_counts[_RANK_TO_SEVERITY.get(int(best_rank or 5), "UNKNOWN")] += 1
+    response.headers["X-Total-Count"] = str(total_rows)
+    response.headers["X-Unique-Cves"] = str(len(agg_rows))
+    response.headers["X-Severity-Counts"] = json.dumps(sev_counts)
+
+    q = select(VulnerabilityFinding, Target.name).join(Target, Target.id == VulnerabilityFinding.target_id)
+    for clause in filters:
+        q = q.where(clause)
+
     has_fix = case((VulnerabilityFinding.fixed_version.is_not(None), 0), else_=1)
     rows = (
         await db.execute(
@@ -252,7 +285,9 @@ async def list_fleet_vulnerabilities(
                 sev_rank,
                 VulnerabilityFinding.epss_score.desc().nulls_last(),
                 VulnerabilityFinding.cve_id.desc(),
-            ).limit(500)
+            )
+            .offset(offset)
+            .limit(limit)
         )
     ).all()
     vulns = [vuln for vuln, _ in rows]

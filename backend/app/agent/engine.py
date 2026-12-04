@@ -210,6 +210,7 @@ def _build_system_prompt(
     require_backup: bool,
     *,
     obsolete_cleanup: bool = False,
+    allow_auto_reboot: bool = False,
 ) -> str:
     if obsolete_cleanup:
         return f"""You are Update Assistant, an expert Senior Site Reliability & Linux Systems Engineer.
@@ -229,6 +230,15 @@ Operating Rules:
 5. After cleanup, ALWAYS call `check_service_health` (and verify GRUB/initramfs if kernels were touched, or `dpkg --audit` / `apt-get check`) before calling `finish_upgrade`.
 6. MANDATORY CLEANUP: Remove any temporary or diagnostic files you created on the target before calling `finish_upgrade`.
 """
+    reboot_rule = (
+        "Pre-approved reboots: ENABLED for this host. If updates require a reboot (for example a newly installed kernel, "
+        "systemd/glibc update, or `/var/run/reboot-required`), you are pre-authorized to reboot the host cleanly without "
+        "asking first, wait for SSH reconnection, verify the running kernel (`uname -r`) and service health, and then "
+        "complete post-upgrade cleanup."
+        if allow_auto_reboot
+        else "Pre-approved reboots: DISABLED for this host. NEVER reboot the system without explicit operator confirmation "
+        "(call `ask_user` first to ask for reboot permission)."
+    )
     return f"""You are Update Assistant, an expert Senior Site Reliability & Security Engineer.
 Your mission is to safely remediate CVEs and upgrade software on the target system, verify service health, and interactively troubleshoot any issues that arise during upgrades.
 
@@ -236,8 +246,8 @@ Target Context:
 {target_context}
 
 Operating Rules:
-1. Execution mode is `{autonomy_mode}`. Pre-upgrade backup enabled: `{require_backup}`.
-2. NON-DESTRUCTIVE UPDATES ONLY: All updates MUST be non-destructive. Preserve all user data, databases, persistent volumes/PVCs, and existing configurations. Never drop data, delete volumes/namespaces, uninstall releases, or reboot systems without explicit operator confirmation.
+1. Execution mode is `{autonomy_mode}`. Pre-upgrade backup enabled: `{require_backup}`. Pre-approved reboot enabled: `{allow_auto_reboot}`.
+2. NON-DESTRUCTIVE UPDATES ONLY: All updates MUST be non-destructive. Preserve all user data, databases, persistent volumes/PVCs, and existing configurations. Never drop data, delete volumes/namespaces, or uninstall releases without explicit operator confirmation. {reboot_rule}
 3. Always inspect current state briefly if unsure before mutating (e.g., check disk space, active services, compose files, or helm values).
    - **Investigate Docker deployment method BEFORE updating any container**: Never blindly run `docker pull` + `docker rm`/`docker run`. First inspect how each container is deployed and managed: check `docker inspect` labels (`com.docker.compose.project`, `com.docker.compose.project.config_files`, `com.docker.compose.project.working_dir`), read the actual Compose files AND sibling `.env` / override files (image tags often live in `.env` variables rather than hardcoded in `docker-compose.yml`), and check whether the stack is managed by Docker Compose, a `systemd` unit, Portainer/Dockge, Docker Swarm, Ansible, or a Git repo. Always update through the container's real deployment mechanism (e.g., edit the Compose or `.env` file and run `docker compose pull && docker compose up -d`; NEVER replace a Compose/systemd/Portainer container with a raw `docker run`). If a container appears externally managed (Portainer/Dockge/GitOps/Swarm) or was launched via an undocumented standalone `docker run` with unclear flags/mounts, STOP and call `ask_user` before mutating.
    - **Check vendor migration docs before multi-minor or major version jumps**: Before upgrading stateful apps, operators, databases, or Helm charts across multiple minor or major versions (e.g. Harbor, PostgreSQL, MariaDB, cert-manager, ingress-nginx, Vaultwarden), use `search_vendor_docs` / `fetch_vendor_docs` (or GitHub Releases API like `https://api.github.com/repos/<owner>/<repo>/releases`) to check for required intermediate hops, CRD migrations, or breaking config/values changes!
@@ -287,6 +297,7 @@ class AIUpgradeRunner:
         self._notifier = notifier
         self._file_diffs: list[dict[str, str]] = []
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._reboot_approved_this_run: bool = False
 
     def _spawn_bg(self, coro: Awaitable[Any]) -> asyncio.Task[Any]:
         task = asyncio.create_task(coro)  # type: ignore[arg-type]
@@ -330,6 +341,8 @@ class AIUpgradeRunner:
                 return
             target_name = target.name
             target_id = target.id
+            allow_auto_reboot = bool(getattr(target, "allow_auto_reboot", False))
+            self._reboot_approved_this_run = allow_auto_reboot
 
             try:
                 connector = ConnectorRegistry.create(target, db, self.vault)
@@ -364,8 +377,19 @@ class AIUpgradeRunner:
                     obsolete_items = [s for s in pre_sw_rows if (s.metadata_json or {}).get("obsolete")]
                     vuln_summary = self._format_obsolete_for_prompt(obsolete_items)
                 else:
-                    vulns = await self._load_target_vulns(db, target.id, job.selected_cves_json)
-                    vuln_summary = self._format_vulns_for_prompt(vulns)
+                    finding_ids = list(job.selected_finding_ids_json or [])
+                    vulns = await self._load_target_vulns(
+                        db,
+                        target.id,
+                        job.selected_cves_json,
+                        selected_finding_ids=finding_ids,
+                    )
+                    sw_by_id = {s.id: s for s in pre_sw_rows}
+                    vuln_summary = self._format_vulns_for_prompt(
+                        vulns,
+                        software_by_id=sw_by_id,
+                        strictly_scoped=bool(finding_ids),
+                    )
                 target_context = connector.build_agent_context()
                 docker_deploy_ctx = self._format_docker_deployment_context(pre_sw_rows)
                 if docker_deploy_ctx:
@@ -409,6 +433,7 @@ class AIUpgradeRunner:
                             vuln_summary,
                             job,
                             obsolete_cleanup=is_obsolete_cleanup,
+                            allow_auto_reboot=allow_auto_reboot,
                         )
                     )
                     if self.handle.aborted or plan_md is None:
@@ -529,6 +554,7 @@ class AIUpgradeRunner:
                             job.autonomy_mode,
                             job.require_backup,
                             obsolete_cleanup=is_obsolete_cleanup,
+                            allow_auto_reboot=allow_auto_reboot,
                         ),
                     },
                     {"role": "user", "content": initial_user_prompt},
@@ -793,11 +819,17 @@ class AIUpgradeRunner:
         job: UpgradeJob,
         *,
         obsolete_cleanup: bool = False,
+        allow_auto_reboot: bool = False,
     ) -> str:
         backup_note = (
             "Include pre-upgrade backup steps."
             if job.require_backup
             else "Pre-upgrade backup is DISABLED for this run — do not run backup steps; proceed directly to execution steps."
+        )
+        reboot_note = (
+            " Pre-approved reboot is ENABLED for this host: include rebooting and post-reboot verification if kernel/system updates require it."
+            if allow_auto_reboot
+            else " Pre-approved reboot is DISABLED for this host: note that operator confirmation will be requested before any reboot."
         )
         if obsolete_cleanup:
             sys_prompt = (
@@ -827,6 +859,7 @@ class AIUpgradeRunner:
                 "autoremove of orphaned/superseded packages & old kernels beyond the running + 1 fallback kernel after "
                 "verified reboot, removal of replaced Docker image tags, and temp-file cleanup), and Rollback Notes. "
                 + backup_note
+                + reboot_note
             )
             user_prompt = (
                 f"Target:\n{target_context}\n\n"
@@ -889,21 +922,31 @@ class AIUpgradeRunner:
                 await self.hub.emit_event(db, job.id, "tool_output", {"call_id": call_id, "blocked": True, "output": msg})
                 return json.dumps({"ok": False, "blocked": True, "error": msg}), None
 
-            if requires_human_approval(classification.risk, job.autonomy_mode):
+            is_reboot = is_reboot_command(command)
+            needs_reboot_approval = is_reboot and not self._reboot_approved_this_run
+
+            if requires_human_approval(classification.risk, job.autonomy_mode) or needs_reboot_approval:
+                approval_payload: dict[str, Any] = {
+                    "kind": "command_approval",
+                    "call_id": call_id,
+                    "tool": tool_name,
+                    "command": command,
+                    "reason": reason,
+                    "risk": classification.risk,
+                    "risk_reason": classification.reason,
+                }
+                if needs_reboot_approval:
+                    approval_payload["title"] = "Reboot Permission Required"
+                    approval_payload["description"] = (
+                        "Pre-approved reboots are disabled for this host. Approve to reboot now and wait for "
+                        "reconnection, or reject to skip rebooting."
+                    )
                 decision = await self._request_approval(
                     db,
                     job,
                     target_name=target.name,
                     status_name="awaiting_approval",
-                    action_payload={
-                        "kind": "command_approval",
-                        "call_id": call_id,
-                        "tool": tool_name,
-                        "command": command,
-                        "reason": reason,
-                        "risk": classification.risk,
-                        "risk_reason": classification.reason,
-                    },
+                    action_payload=approval_payload,
                 )
                 if self.handle.aborted:
                     return json.dumps({"ok": False, "error": "Aborted by operator"}), None
@@ -917,12 +960,14 @@ class AIUpgradeRunner:
                     recheck = classify_command(command)
                     if recheck.risk == "BLOCKED":
                         return json.dumps({"ok": False, "blocked": True, "error": recheck.reason}), None
+                    is_reboot = is_reboot_command(command)
+                if is_reboot:
+                    self._reboot_approved_this_run = True
                 await self._set_status(db, job, "upgrading", "Executing approved command...")
 
             async def _on_chunk(stream_name: str, chunk: str) -> None:
                 await self.hub.emit_stream_chunk(job.id, call_id, stream_name, chunk)
 
-            is_reboot = is_reboot_command(command)
             res = None
             conn_exc: Exception | None = None
             try:
@@ -1230,6 +1275,11 @@ class AIUpgradeRunner:
                     "allow_custom": allow_custom,
                 },
             )
+            if decision.approved and "reboot" in question.lower():
+                reply_l = (decision.feedback or "").strip().lower()
+                declined_tokens = ("no", "skip", "defer", "later", "don't", "do not", "without reboot", "cancel")
+                if not any(tok in reply_l for tok in declined_tokens):
+                    self._reboot_approved_this_run = True
             await self._set_status(db, job, "upgrading", "Continuing with operator response...")
             return json.dumps({"approved": decision.approved, "operator_reply": decision.feedback}), None
 
@@ -1488,10 +1538,27 @@ class AIUpgradeRunner:
         return res.scalar_one_or_none()
 
     async def _load_target_vulns(
-        self, db: AsyncSession, target_id: str, selected_cves: list[str]
+        self,
+        db: AsyncSession,
+        target_id: str,
+        selected_cves: list[str],
+        *,
+        selected_finding_ids: list[str] | None = None,
     ) -> list[VulnerabilityFinding]:
         rows: list[VulnerabilityFinding] = []
-        if selected_cves:
+        if selected_finding_ids:
+            # Strict finding-level scope: only load the exact findings/workloads selected by the operator
+            # so shared CVEs in unrelated workloads/packages never slip into the remediation plan.
+            deduped_fids = list(dict.fromkeys(selected_finding_ids))
+            for i in range(0, len(deduped_fids), 400):
+                chunk = deduped_fids[i : i + 400]
+                q = select(VulnerabilityFinding).where(
+                    VulnerabilityFinding.target_id == target_id,
+                    VulnerabilityFinding.status == "open",
+                    VulnerabilityFinding.id.in_(chunk),
+                )
+                rows.extend((await db.execute(q)).scalars().all())
+        elif selected_cves:
             deduped = list(dict.fromkeys(selected_cves))
             for i in range(0, len(deduped), 400):
                 chunk = deduped[i : i + 400]
@@ -1565,15 +1632,61 @@ class AIUpgradeRunner:
         return "\n".join(lines)
 
     @staticmethod
-    def _format_vulns_for_prompt(vulns: list[VulnerabilityFinding]) -> str:
+    def _format_vulns_for_prompt(
+        vulns: list[VulnerabilityFinding],
+        software_by_id: dict[str, SoftwareItem] | None = None,
+        *,
+        strictly_scoped: bool = False,
+    ) -> str:
         if not vulns:
             return "No specific open CVEs matched; perform general security updates requested by the operator."
-        lines = []
+
+        sw_map = software_by_id or {}
+        scoped_labels: list[str] = []
+        seen_labels: set[str] = set()
+        lines: list[str] = []
+
         for v in vulns:
+            sw = sw_map.get(v.software_item_id) if v.software_item_id else None
+            workload_tag = ""
+            scope_label = ""
+            if sw is not None:
+                meta = sw.metadata_json or {}
+                if sw.source_type == "k8s_workload":
+                    kind = str(meta.get("kind") or "Workload")
+                    ns = str(meta.get("namespace") or "default")
+                    wname = str(meta.get("workload_name") or sw.name)
+                    helm_rel = str(meta.get("helm_release") or "").strip()
+                    scope_label = f"{kind}/{ns}/{wname}" + (f" (helm={helm_rel})" if helm_rel else "")
+                    workload_tag = f" workload={scope_label}"
+                elif sw.source_type == "helm_release":
+                    ns = str(meta.get("namespace") or "default")
+                    scope_label = f"HelmRelease/{ns}/{sw.name}"
+                    workload_tag = f" workload={scope_label}"
+                elif sw.source_type == "docker_container":
+                    cname = str(meta.get("container_name") or sw.name)
+                    proj = str(meta.get("compose_project") or "").strip()
+                    scope_label = f"container={cname}" + (f" (compose={proj})" if proj else "")
+                    workload_tag = f" {scope_label}"
+            if not scope_label and v.package_name:
+                scope_label = v.package_name.split(" (")[0].strip()
+            if scope_label and scope_label not in seen_labels:
+                seen_labels.add(scope_label)
+                scoped_labels.append(scope_label)
+
             lines.append(
-                f"- {v.cve_id} [{v.severity}] pkg={v.package_name} installed={v.installed_version} "
+                f"- {v.cve_id} [{v.severity}]{workload_tag} pkg={v.package_name} installed={v.installed_version} "
                 f"fixed={v.fixed_version or 'latest'} ({v.ecosystem}): {v.summary[:160]}"
             )
+
+        if strictly_scoped and scoped_labels:
+            scope_header = (
+                "STRICT WORKLOAD / PACKAGE SCOPE: The operator explicitly scoped this run ONLY to the following "
+                f"workload(s)/package(s): {', '.join(scoped_labels[:25])}. "
+                "Do NOT include, upgrade, patch, or modify any other workloads, namespaces, Helm releases, containers, "
+                "or packages — even if they share the same CVE IDs.\n\n"
+            )
+            return scope_header + "\n".join(lines)
         return "\n".join(lines)
 
 

@@ -50,7 +50,7 @@ export function TargetDetailPage() {
   const [cveSearch, setCveSearch] = useState('');
   const [cveSortKey, setCveSortKey] = useState<VulnSortKey | null>(null);
   const [cveSortDir, setCveSortDir] = useState<SortDir>('asc');
-  const [selectedCves, setSelectedCves] = useState<Set<string>>(new Set());
+  const [selectedFindingIds, setSelectedFindingIds] = useState<Set<string>>(new Set());
 
   const handleCveSort = (key: VulnSortKey) => {
     if (cveSortKey === key) {
@@ -205,8 +205,12 @@ export function TargetDetailPage() {
     return () => clearTimeout(timer);
   }, [targetId, cveFixableOnly, cveKevOnly, cveSeverity, cveSearch]);
 
+  const filteredFindingIds = vulns.map((v) => v.id);
   const filteredCveIds = Array.from(new Set(vulns.map((v) => v.cve_id)));
   const filteredPackages = Array.from(new Set(vulns.map((v) => v.package_name)));
+  const selectedVulnRows = vulns.filter((v) => selectedFindingIds.has(v.id));
+  const selectedUniqueCveIds = Array.from(new Set(selectedVulnRows.map((v) => v.cve_id)));
+  const selectedPackages = Array.from(new Set(selectedVulnRows.map((v) => v.package_name)));
   const activeFilterTags: string[] = [];
   if (cveFixableOnly) activeFilterTags.push('Fixable only');
   if (cveKevOnly) activeFilterTags.push('KEV only');
@@ -215,15 +219,15 @@ export function TargetDetailPage() {
   const hasExplicitFilter = cveKevOnly || Boolean(cveSeverity) || Boolean(cveSearch.trim());
   const hasAnyCveFilter = activeFilterTags.length > 0;
   const allFilteredSelected =
-    filteredCveIds.length > 0 && filteredCveIds.every((id) => selectedCves.has(id));
+    filteredFindingIds.length > 0 && filteredFindingIds.every((id) => selectedFindingIds.has(id));
 
   const toggleSelectAllFiltered = () => {
-    setSelectedCves((prev) => {
+    setSelectedFindingIds((prev) => {
       const next = new Set(prev);
       if (allFilteredSelected) {
-        filteredCveIds.forEach((id) => next.delete(id));
+        filteredFindingIds.forEach((id) => next.delete(id));
       } else {
-        filteredCveIds.forEach((id) => next.add(id));
+        filteredFindingIds.forEach((id) => next.add(id));
       }
       return next;
     });
@@ -232,7 +236,7 @@ export function TargetDetailPage() {
   const openUpgradeModal = (forcedScope?: 'selected' | 'filtered' | 'all' | 'obsolete') => {
     if (forcedScope) {
       setUpgradeScope(forcedScope);
-    } else if (selectedCves.size > 0) {
+    } else if (selectedFindingIds.size > 0) {
       setUpgradeScope('selected');
     } else if (hasAnyCveFilter) {
       setUpgradeScope('filtered');
@@ -245,11 +249,11 @@ export function TargetDetailPage() {
     setShowUpgradeModal(true);
   };
 
-  const toggleCve = (cveId: string) => {
-    setSelectedCves((prev) => {
+  const toggleFinding = (findingId: string) => {
+    setSelectedFindingIds((prev) => {
       const next = new Set(prev);
-      if (next.has(cveId)) next.delete(cveId);
-      else next.add(cveId);
+      if (next.has(findingId)) next.delete(findingId);
+      else next.add(findingId);
       return next;
     });
   };
@@ -351,11 +355,17 @@ export function TargetDetailPage() {
   const launchAIUpgrade = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!targetId) return;
+    const scopeFindingIds =
+      upgradeScope === 'selected'
+        ? Array.from(selectedFindingIds)
+        : upgradeScope === 'filtered'
+          ? filteredFindingIds
+          : [];
     const scopeCveIds =
       upgradeScope === 'obsolete'
         ? ['__OBSOLETE_CLEANUP__']
         : upgradeScope === 'selected'
-          ? Array.from(selectedCves)
+          ? selectedUniqueCveIds
           : upgradeScope === 'filtered'
             ? filteredCveIds
             : [];
@@ -368,6 +378,7 @@ export function TargetDetailPage() {
       const job = await api.createJob({
         target_id: targetId,
         cve_ids: scopeCveIds,
+        finding_ids: scopeFindingIds,
         autonomy_mode: autonomyMode,
         require_backup: requireBackup,
         user_instructions: instructions,
@@ -488,6 +499,39 @@ export function TargetDetailPage() {
                 ? `Auto-Patch: ${target.auto_remediate_policy_json.autonomy_mode || 'plan_approval'} · ≥${target.auto_remediate_policy_json.min_severity || 'HIGH'}${target.auto_remediate_policy_json.kev_only ? ' · KEV' : ''}`
                 : 'Auto-Patch: Off (Configure)'}
             </button>
+            {target.target_type !== 'kubernetes' && (
+              <button
+                type="button"
+                disabled={busy === 'toggle-reboot'}
+                onClick={async () => {
+                  if (!targetId) return;
+                  const next = !target.allow_auto_reboot;
+                  setBusy('toggle-reboot');
+                  setError('');
+                  try {
+                    const updated = await api.updateTarget(targetId, { allow_auto_reboot: next });
+                    setTarget(updated);
+                    setNotice(
+                      next
+                        ? 'Pre-approved reboots enabled for this host.'
+                        : 'Pre-approved reboots disabled — AI will ask before rebooting.'
+                    );
+                  } catch (err: any) {
+                    setError(err.message);
+                  } finally {
+                    setBusy('');
+                  }
+                }}
+                className={`text-xs px-2.5 py-1 rounded-full border font-medium transition-colors disabled:opacity-50 ${
+                  target.allow_auto_reboot
+                    ? 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-line'
+                }`}
+                title="Click to toggle whether the AI may reboot this host automatically when updates require a reboot"
+              >
+                {target.allow_auto_reboot ? 'Auto-Reboot: Pre-approved' : 'Auto-Reboot: Ask first'}
+              </button>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-3 mt-1.5 text-xs text-slate-500">
             <span>{target.os_info_json.pretty_name || target.target_type}</span>
@@ -526,8 +570,8 @@ export function TargetDetailPage() {
           >
             <Wrench className="w-3.5 h-3.5" />
             AI Remediate (
-            {selectedCves.size > 0
-              ? `${selectedCves.size} selected`
+            {selectedFindingIds.size > 0
+              ? `${selectedFindingIds.size} selected`
               : hasExplicitFilter
                 ? `${filteredCveIds.length} filtered`
                 : cveFixableOnly
@@ -690,7 +734,7 @@ export function TargetDetailPage() {
             ) : (
               <ul className="rounded-xl border border-line shadow-card divide-y divide-slate-200 overflow-hidden">
                 {sortedVulns.map((v) => (
-                  <VulnCard key={v.id} v={v} selected={selectedCves.has(v.cve_id)} onToggle={() => toggleCve(v.cve_id)} />
+                  <VulnCard key={v.id} v={v} selected={selectedFindingIds.has(v.id)} onToggle={() => toggleFinding(v.id)} />
                 ))}
               </ul>
             )}
@@ -818,8 +862,8 @@ export function TargetDetailPage() {
                         <td className="p-3">
                           <input
                             type="checkbox"
-                            checked={selectedCves.has(v.cve_id)}
-                            onChange={() => toggleCve(v.cve_id)}
+                            checked={selectedFindingIds.has(v.id)}
+                            onChange={() => toggleFinding(v.id)}
                           />
                         </td>
                         <td className="p-3 font-mono font-semibold whitespace-nowrap">
@@ -1339,7 +1383,7 @@ export function TargetDetailPage() {
                     Obsolete Packages Only ({obsoleteCount})
                   </button>
                 )}
-                {selectedCves.size > 0 && (
+                {selectedFindingIds.size > 0 && (
                   <button
                     type="button"
                     onClick={() => setUpgradeScope('selected')}
@@ -1349,7 +1393,7 @@ export function TargetDetailPage() {
                         : 'bg-surface text-slate-700 border-slate-300 hover:bg-slate-100'
                     }`}
                   >
-                    Selected CVEs ({selectedCves.size})
+                    Selected Findings ({selectedFindingIds.size})
                   </button>
                 )}
                 {hasAnyCveFilter && (
@@ -1421,8 +1465,18 @@ export function TargetDetailPage() {
                 </div>
               )}
               {upgradeScope === 'selected' && (
-                <div className="text-[11px] text-slate-600 pt-1">
-                  Will remediate <strong>{selectedCves.size}</strong> manually checked CVE(s).
+                <div className="text-[11px] text-slate-600 space-y-1 pt-1">
+                  <div>
+                    Strictly scoped to <strong>{selectedFindingIds.size}</strong> selected finding(s) (
+                    <strong>{selectedUniqueCveIds.length || selectedFindingIds.size}</strong> unique CVE(s)) across{' '}
+                    <strong>{selectedPackages.length}</strong> package(s)/workload(s):
+                  </div>
+                  {selectedPackages.length > 0 && (
+                    <div className="font-mono text-slate-700">
+                      {selectedPackages.slice(0, 6).join(', ')}
+                      {selectedPackages.length > 6 ? ` +${selectedPackages.length - 6} more` : ''}
+                    </div>
+                  )}
                 </div>
               )}
               {upgradeScope === 'all' && (

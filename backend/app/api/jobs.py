@@ -184,6 +184,7 @@ async def create_and_start_job(
         autonomy_mode=body.autonomy_mode or target.autonomy_mode,
         status="queued",
         selected_cves_json=body.cve_ids,
+        selected_finding_ids_json=list(dict.fromkeys(body.finding_ids)),
         user_instructions=body.user_instructions,
         require_backup=body.require_backup,
         backup_providers_json=body.backup_providers,
@@ -320,14 +321,37 @@ async def create_rolling_wave(
     if not targets:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Targets not found")
 
+    findings_by_target: dict[str, list[str]] = {}
+    cves_by_target: dict[str, list[str]] = {}
+    if body.finding_ids:
+        deduped_fids = list(dict.fromkeys(body.finding_ids))
+        for i in range(0, len(deduped_fids), 400):
+            chunk = deduped_fids[i : i + 400]
+            f_rows = (
+                await db.execute(
+                    select(VulnerabilityFinding.id, VulnerabilityFinding.target_id, VulnerabilityFinding.cve_id)
+                    .where(
+                        VulnerabilityFinding.id.in_(chunk),
+                        VulnerabilityFinding.status == "open",
+                    )
+                )
+            ).all()
+            for fid, tid, cid in f_rows:
+                findings_by_target.setdefault(tid, []).append(fid)
+                if cid not in cves_by_target.setdefault(tid, []):
+                    cves_by_target[tid].append(cid)
+
     wave_id = str(uuid.uuid4())
     created_jobs: list[tuple[UpgradeJob, str]] = []
     for t in targets:
+        t_fids = findings_by_target.get(t.id, [])
+        t_cves = cves_by_target.get(t.id, body.cve_ids) if body.finding_ids else body.cve_ids
         job = UpgradeJob(
             target_id=t.id,
             autonomy_mode=body.autonomy_mode,
             status="queued",
-            selected_cves_json=body.cve_ids,
+            selected_cves_json=t_cves,
+            selected_finding_ids_json=t_fids,
             user_instructions=body.user_instructions,
             require_backup=body.require_backup,
             wave_id=wave_id,

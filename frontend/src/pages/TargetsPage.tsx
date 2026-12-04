@@ -89,6 +89,7 @@ export function TargetsPage() {
   const [k8sMode, setK8sMode] = useState('direct');
   const [bastionKubePath, setBastionKubePath] = useState('');
   const [autonomyMode, setAutonomyMode] = useState<AutonomyMode>('plan_approval');
+  const [allowAutoReboot, setAllowAutoReboot] = useState(false);
   const [tags, setTags] = useState('');
 
   // Auto-remediation policy state
@@ -146,6 +147,7 @@ export function TargetsPage() {
     setK8sMode('direct');
     setBastionKubePath('');
     setAutonomyMode('plan_approval');
+    setAllowAutoReboot(false);
     setTags('');
     setAutoRemEnabled(false);
     setAutoRemMode('plan_approval');
@@ -174,6 +176,7 @@ export function TargetsPage() {
     setK8sMode(t.connection_config_json?.k8s_mode || 'direct');
     setBastionKubePath(t.connection_config_json?.bastion_kubeconfig_path || '');
     setAutonomyMode(t.autonomy_mode);
+    setAllowAutoReboot(Boolean(t.allow_auto_reboot));
     setTags((t.tags_json || []).join(', '));
     const ap = t.auto_remediate_policy_json || {};
     setAutoRemEnabled(Boolean(ap.enabled));
@@ -251,6 +254,7 @@ export function TargetsPage() {
           clear_hypervisor: !hyperCredId,
           hypervisor_config,
           autonomy_mode: autonomyMode,
+          allow_auto_reboot: targetType !== 'kubernetes' && allowAutoReboot,
           auto_remediate_policy,
           tags: parsedTags,
         });
@@ -265,6 +269,7 @@ export function TargetsPage() {
           hypervisor_credential_id: hyperCredId || null,
           hypervisor_config,
           autonomy_mode: autonomyMode,
+          allow_auto_reboot: targetType !== 'kubernetes' && allowAutoReboot,
           auto_remediate_policy,
           tags: parsedTags,
         });
@@ -445,6 +450,14 @@ export function TargetsPage() {
                         {t.auto_remediate_policy_json?.enabled && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">
                             Auto-Patch ≥{t.auto_remediate_policy_json.min_severity || 'HIGH'}
+                          </span>
+                        )}
+                        {t.allow_auto_reboot && (
+                          <span
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-medium"
+                            title="AI is pre-authorized to reboot this host when required (e.g. kernel updates)"
+                          >
+                            Auto-Reboot
                           </span>
                         )}
                         {t.os_info_json.reboot_required && (
@@ -699,6 +712,14 @@ export function TargetsPage() {
                                 >
                                   Auto-Patch ≥{t.auto_remediate_policy_json.min_severity || 'HIGH'}
                                   {t.auto_remediate_policy_json.kev_only ? ' · KEV' : ''}
+                                </span>
+                              )}
+                              {t.allow_auto_reboot && (
+                                <span
+                                  className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-medium"
+                                  title="AI is pre-authorized to reboot this host when required (e.g. kernel updates)"
+                                >
+                                  Auto-Reboot
                                 </span>
                               )}
                               {t.os_info_json.reboot_required && (
@@ -1099,6 +1120,25 @@ export function TargetsPage() {
                   className={`${inputCls} resize-y`}
                 />
               </div>
+
+              {targetType !== 'kubernetes' && (
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-line">
+                  <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowAutoReboot}
+                      onChange={(e) => setAllowAutoReboot(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <strong className="text-slate-900">Pre-approve automatic reboots</strong>
+                      <span className="block text-[11px] text-slate-600 mt-0.5">
+                        Allow the AI to reboot this host without asking when required (e.g. after a kernel or libc update). When unchecked, the AI will always request reboot permission first.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              )}
 
               {/* Automatic CVE Remediation Policy */}
               <div className="space-y-3 p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200">

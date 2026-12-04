@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Search, Wrench } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search, Wrench } from 'lucide-react';
 import { api } from '../api/client';
 import { SeverityBadge, StatusBadge } from '../components/Badges';
 import { ResizableTh, useColumnWidths } from '../components/ResizableTable';
@@ -12,6 +12,11 @@ import type { AutonomyMode, Target, Vulnerability } from '../types';
 export function VulnerabilitiesPage() {
   const navigate = useNavigate();
   const [vulns, setVulns] = useState<Vulnerability[]>([]);
+  const [totalRows, setTotalRows] = useState(0);
+  const [uniqueCvesTotal, setUniqueCvesTotal] = useState(0);
+  const [severityCounts, setSeverityCounts] = useState<Record<string, number>>({});
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(100);
   const [targets, setTargets] = useState<Target[]>([]);
   const [targetFilter, setTargetFilter] = useState('');
   const [severity, setSeverity] = useState('');
@@ -60,21 +65,31 @@ export function VulnerabilitiesPage() {
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState('');
 
-  const load = async (silent = false) => {
+  const load = async (silent = false, targetPage = page) => {
     if (!silent) setLoading(true);
     try {
-      const data = await api.listVulns({
+      const res = await api.listVulnsPage({
         status: statusFilter,
         severity: severity || undefined,
         search: search.trim() || undefined,
         targetId: targetFilter || undefined,
         fixableOnly,
         kevOnly,
+        limit: pageSize,
+        offset: (targetPage - 1) * pageSize,
       });
-      setVulns(data);
+      if (res.items.length === 0 && res.total > 0 && targetPage > 1) {
+        const nextPage = Math.max(1, Math.ceil(res.total / pageSize));
+        setPage(nextPage);
+        return;
+      }
+      setVulns(res.items);
+      setTotalRows(res.total);
+      setUniqueCvesTotal(res.uniqueCves);
+      setSeverityCounts(res.severityCounts);
       setSelectedIds((prev) => {
         if (prev.size === 0) return prev;
-        const valid = new Set(data.map((v) => v.id));
+        const valid = new Set(res.items.map((v) => v.id));
         const next = new Set<string>();
         prev.forEach((id) => {
           if (valid.has(id)) next.add(id);
@@ -91,13 +106,17 @@ export function VulnerabilitiesPage() {
   }, []);
 
   useEffect(() => {
+    setPage(1);
+  }, [severity, statusFilter, targetFilter, fixableOnly, kevOnly, search, pageSize]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
-      load(false);
+      load(false, page);
     }, 200);
     return () => clearTimeout(timer);
-  }, [severity, statusFilter, targetFilter, fixableOnly, kevOnly, search]);
+  }, [severity, statusFilter, targetFilter, fixableOnly, kevOnly, search, page, pageSize]);
 
-  useAutoRefresh(() => load(true), 15000, { enabled: !showRemediateModal && !launching });
+  useAutoRefresh(() => load(true, page), 15000, { enabled: !showRemediateModal && !launching });
 
   const openFilteredVulns = useMemo(() => vulns.filter((v) => v.status === 'open'), [vulns]);
   const selectedOpenVulns = useMemo(
@@ -113,7 +132,10 @@ export function VulnerabilitiesPage() {
   );
 
   const scopedByTarget = useMemo(() => {
-    const map = new Map<string, { targetId: string; targetName: string; cves: Set<string>; packages: Set<string> }>();
+    const map = new Map<
+      string,
+      { targetId: string; targetName: string; cves: Set<string>; findingIds: Set<string>; packages: Set<string> }
+    >();
     for (const v of scopedVulns) {
       let entry = map.get(v.target_id);
       if (!entry) {
@@ -121,11 +143,13 @@ export function VulnerabilitiesPage() {
           targetId: v.target_id,
           targetName: v.target_name || v.target_id.slice(0, 8),
           cves: new Set(),
+          findingIds: new Set(),
           packages: new Set(),
         };
         map.set(v.target_id, entry);
       }
       entry.cves.add(v.cve_id);
+      entry.findingIds.add(v.id);
       entry.packages.add(v.package_name);
     }
     return Array.from(map.values());
@@ -177,6 +201,7 @@ export function VulnerabilitiesPage() {
         const job = await api.createJob({
           target_id: only.targetId,
           cve_ids: Array.from(only.cves),
+          finding_ids: Array.from(only.findingIds),
           autonomy_mode: autonomyMode,
           require_backup: requireBackup,
           user_instructions: instructions,
@@ -186,6 +211,7 @@ export function VulnerabilitiesPage() {
         const jobs = await api.createRollingWave({
           target_ids: scopedByTarget.map((t) => t.targetId),
           cve_ids: scopedCveIds,
+          finding_ids: scopedVulns.map((v) => v.id),
           autonomy_mode: autonomyMode,
           require_backup: requireBackup,
           user_instructions: instructions,
@@ -204,6 +230,7 @@ export function VulnerabilitiesPage() {
     const job = await api.createJob({
       target_id: v.target_id,
       cve_ids: [v.cve_id],
+      finding_ids: [v.id],
       autonomy_mode: 'plan_approval',
       require_backup: false,
     });
@@ -325,6 +352,58 @@ export function VulnerabilitiesPage() {
         >
           Apply
         </button>
+      </div>
+
+      {/* Accurate fleet-wide summary bar (deduplicated across all pages, not truncated) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-surface border border-line text-xs">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span className="text-slate-700">
+            <strong className="font-mono text-slate-900">{uniqueCvesTotal.toLocaleString()}</strong> unique CVE
+            {uniqueCvesTotal === 1 ? '' : 's'}{' '}
+            <span className="text-slate-500">({totalRows.toLocaleString()} findings)</span>
+          </span>
+          <span className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+            {(
+              [
+                { key: 'CRITICAL', label: 'Critical', color: 'var(--color-sev-critical)' },
+                { key: 'HIGH', label: 'High', color: 'var(--color-sev-high)' },
+                { key: 'MEDIUM', label: 'Medium', color: 'var(--color-sev-medium)' },
+                { key: 'LOW', label: 'Low', color: 'var(--color-sev-low)' },
+              ] as const
+            ).map((s) => {
+              const count = severityCounts[s.key] || 0;
+              const active = severity === s.key;
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => setSeverity(active ? '' : s.key)}
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border transition-colors ${
+                    active
+                      ? 'bg-slate-100 border-slate-400 text-slate-900 font-semibold'
+                      : 'border-transparent hover:bg-slate-50 text-slate-600'
+                  }`}
+                  title={`Filter by ${s.label} (${count.toLocaleString()} unique CVEs)`}
+                >
+                  <span className="w-2 h-2 rounded-xs shrink-0" style={{ background: s.color }} />
+                  <span className="font-sans">{s.label}</span>
+                  <span className="text-slate-900">{count.toLocaleString()}</span>
+                </button>
+              );
+            })}
+          </span>
+        </div>
+
+        <select
+          value={pageSize}
+          onChange={(e) => setPageSize(Number(e.target.value))}
+          aria-label="Findings per page"
+          className="px-2.5 py-1 rounded-md bg-surface border border-slate-300 text-xs text-slate-700"
+        >
+          <option value={50}>50 / page</option>
+          <option value={100}>100 / page</option>
+          <option value={250}>250 / page</option>
+        </select>
       </div>
 
       {/* Phones: card list */}
@@ -635,6 +714,43 @@ export function VulnerabilitiesPage() {
           </tbody>
         </table>
       </div>
+
+      {/* Pagination Footer */}
+      {totalRows > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-line">
+          <div className="text-xs text-slate-500">
+            Showing <span className="font-mono font-medium text-slate-700">{((page - 1) * pageSize + 1).toLocaleString()}</span>–
+            <span className="font-mono font-medium text-slate-700">
+              {Math.min(totalRows, (page - 1) * pageSize + vulns.length).toLocaleString()}
+            </span>{' '}
+            of <span className="font-mono font-medium text-slate-700">{totalRows.toLocaleString()}</span> findings (
+            <span className="font-mono font-medium text-slate-700">{uniqueCvesTotal.toLocaleString()}</span> unique CVEs)
+          </div>
+          {totalRows > pageSize && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1 || loading}
+                className="px-3 py-1.5 rounded-lg bg-surface hover:bg-slate-50 text-xs font-medium text-slate-700 border border-slate-300 flex items-center gap-1 disabled:opacity-40"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" /> Previous
+              </button>
+              <span className="text-xs font-medium text-slate-600 px-2">
+                Page {page} of {Math.max(1, Math.ceil(totalRows / pageSize))}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.min(Math.ceil(totalRows / pageSize), p + 1))}
+                disabled={page >= Math.ceil(totalRows / pageSize) || loading}
+                className="px-3 py-1.5 rounded-lg bg-surface hover:bg-slate-50 text-xs font-medium text-slate-700 border border-slate-300 flex items-center gap-1 disabled:opacity-40"
+              >
+                Next <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Launch Scoped AI Remediation Modal */}
       {showRemediateModal && (
