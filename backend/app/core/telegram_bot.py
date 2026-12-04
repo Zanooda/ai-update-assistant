@@ -894,7 +894,9 @@ class TelegramBotService:
             msg = cb.get("message") or {}
             chat_id = str((msg.get("chat") or {}).get("id") or "")
             msg_id = int(msg.get("message_id") or 0)
-            if allowed_chats and chat_id not in allowed_chats:
+            sender_id = str((cb.get("from") or {}).get("id") or "")
+            # Buttons approve plans and start root-level jobs: both the chat and the person pressing must be allowed.
+            if not allowed_chats or chat_id not in allowed_chats or sender_id not in allowed_chats:
                 return
             cb_id = cb.get("id")
             cb_data = str(cb.get("data") or "")
@@ -930,7 +932,10 @@ class TelegramBotService:
         if not chat_id or not text:
             return
 
-        if not allowed_chats or chat_id not in allowed_chats:
+        sender_id = str((msg.get("from") or {}).get("id") or "")
+        # Only allowed people in allowed chats (in a private chat both IDs are the same); a group chat
+        # ID alone would let every group member steer jobs.
+        if not allowed_chats or chat_id not in allowed_chats or sender_id not in allowed_chats:
             await self.send_message(
                 chat_id,
                 f"🔒 <b>Unauthorized Chat</b>\n\n"
