@@ -687,6 +687,76 @@ export function UpgradeConsolePage() {
                   </div>
                 );
               }
+              if (ev.event_type === 'approval_request') {
+                // Plan approval is already shown via the formatted plan card + active approval banner.
+                if (p.kind === 'plan_approval') {
+                  return null;
+                }
+                // Hide while this exact request is already shown in the active approval banner above.
+                if (
+                  pending &&
+                  !isTerminal &&
+                  pending.kind === p.kind &&
+                  ((p.call_id && pending.call_id === p.call_id) ||
+                    (!p.call_id && pending.description === p.description))
+                ) {
+                  return null;
+                }
+                if (p.kind === 'agent_question' && p.description) {
+                  return (
+                    <div key={ev.id} className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5">
+                      <div className="font-semibold text-amber-900 text-xs">
+                        {p.title || 'AI Question'}
+                      </div>
+                      <MarkdownRenderer content={String(p.description)} className="text-amber-950" />
+                    </div>
+                  );
+                }
+                return (
+                  <div key={ev.id} className="text-[11px] text-slate-500 flex items-center gap-2">
+                    <span className="uppercase font-mono">approval</span>
+                    <span>{p.title || p.command || p.path || 'Operator approval requested'}</span>
+                  </div>
+                );
+              }
+              if (ev.event_type === 'approval_response') {
+                const verb = p.approved ? 'Approved' : 'Rejected';
+                const via = p.source ? ` (${p.source})` : '';
+                const details = [p.feedback, p.edited_command ? `edited: ${p.edited_command}` : '']
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <div key={ev.id} className="text-[11px] text-slate-600 flex items-center gap-2">
+                    <span
+                      className={`uppercase font-mono font-medium ${
+                        p.approved ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {verb}
+                    </span>
+                    <span>
+                      Operator {verb.toLowerCase()}
+                      {via}
+                      {details ? ` — ${details}` : ''}
+                    </span>
+                  </div>
+                );
+              }
+              if (ev.event_type === 'diff_summary') {
+                // Already rendered in the formatted Post-Upgrade Summary Diff card above.
+                return null;
+              }
+              if (ev.event_type === 'verification') {
+                return (
+                  <div key={ev.id} className="text-[11px] text-emerald-800 bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-2">
+                    Post-upgrade verification scan complete —{' '}
+                    <strong>{p.resolved_cves_count ?? 0}</strong> CVE(s) resolved · Remaining open:{' '}
+                    <span className="font-mono">
+                      C:{p.critical ?? 0} H:{p.high ?? 0} M:{p.medium ?? 0} L:{p.low ?? 0}
+                    </span>
+                  </div>
+                );
+              }
               if (
                 ev.event_type === 'status_change' &&
                 ['completed', 'failed', 'cancelled', 'rolled_back'].includes(String(p.status || ''))
