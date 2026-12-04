@@ -6,6 +6,7 @@ import { SeverityBadge, StatusBadge } from '../components/Badges';
 import { ResizableTh, useColumnWidths } from '../components/ResizableTable';
 import { SortableTh, sortVulnerabilities, type SortDir, type VulnSortKey } from '../components/SortableHeader';
 import { VulnCard, MobileSortBar } from '../components/VulnCards';
+import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import type { AutonomyMode, Target, Vulnerability } from '../types';
 
 export function VulnerabilitiesPage() {
@@ -59,8 +60,8 @@ export function VulnerabilitiesPage() {
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState('');
 
-  const load = async () => {
-    setLoading(true);
+  const load = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await api.listVulns({
         status: statusFilter,
@@ -71,8 +72,17 @@ export function VulnerabilitiesPage() {
         kevOnly,
       });
       setVulns(data);
+      setSelectedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const valid = new Set(data.map((v) => v.id));
+        const next = new Set<string>();
+        prev.forEach((id) => {
+          if (valid.has(id)) next.add(id);
+        });
+        return next;
+      });
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -82,10 +92,12 @@ export function VulnerabilitiesPage() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      load();
+      load(false);
     }, 200);
     return () => clearTimeout(timer);
   }, [severity, statusFilter, targetFilter, fixableOnly, kevOnly, search]);
+
+  useAutoRefresh(() => load(true), 15000, { enabled: !showRemediateModal && !launching });
 
   const openFilteredVulns = useMemo(() => vulns.filter((v) => v.status === 'open'), [vulns]);
   const selectedOpenVulns = useMemo(
@@ -308,7 +320,7 @@ export function VulnerabilitiesPage() {
           CISA KEV only
         </label>
         <button
-          onClick={load}
+          onClick={() => load(false)}
           className="px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs text-slate-700 border border-slate-300"
         >
           Apply

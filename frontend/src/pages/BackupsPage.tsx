@@ -12,6 +12,7 @@ import {
 import { api } from '../api/client';
 import { StatusBadge } from '../components/Badges';
 import { ResizableTh, useColumnWidths } from '../components/ResizableTable';
+import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import type { BackupRecord, Target } from '../types';
 
 export function BackupsPage() {
@@ -43,8 +44,8 @@ export function BackupsPage() {
     actions: 190,
   });
 
-  const load = async () => {
-    setLoading(true);
+  const load = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await api.listBackups({
         targetId: targetFilter || undefined,
@@ -62,9 +63,9 @@ export function BackupsPage() {
         return next;
       });
     } catch (err: any) {
-      setError(err.message);
+      if (!silent) setError(err.message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -75,10 +76,12 @@ export function BackupsPage() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      load();
+      load(false);
     }, 150);
     return () => clearTimeout(timer);
   }, [targetFilter, providerFilter, statusFilter, search]);
+
+  useAutoRefresh(() => load(true), 10000, { enabled: !busyId });
 
   const allSelected = backups.length > 0 && backups.every((b) => selectedIds.has(b.id));
 
@@ -116,7 +119,7 @@ export function BackupsPage() {
     try {
       await api.triggerBackup(snapTargetId, [], 'Manual snapshot via Backup Browser', true);
       const tName = targets.find((t) => t.id === snapTargetId)?.name || snapTargetId.slice(0, 8);
-      setNotice(`Snapshot started in the background for "${tName}". Click Refresh in a moment to view it.`);
+      setNotice(`Snapshot started in the background for "${tName}". It will appear automatically once complete.`);
       setSnapTargetId('');
     } catch (err: any) {
       setError(err.message);
@@ -240,7 +243,7 @@ export function BackupsPage() {
           )}
 
           <button
-            onClick={load}
+            onClick={() => load(false)}
             disabled={loading}
             className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300 inline-flex items-center gap-1.5"
           >

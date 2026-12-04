@@ -28,7 +28,7 @@ export function setToken(token: string | null): void {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function requestWithHeaders<T>(path: string, init: RequestInit = {}): Promise<{ data: T; headers: Headers }> {
   const token = getToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -56,9 +56,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new Error(msg);
   }
   if (res.status === 204) {
-    return undefined as T;
+    return { data: undefined as T, headers: res.headers };
   }
-  return res.json() as Promise<T>;
+  return { data: (await res.json()) as T, headers: res.headers };
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const { data } = await requestWithHeaders<T>(path, init);
+  return data;
 }
 
 export const api = {
@@ -188,7 +193,32 @@ export const api = {
 
   // AI Upgrade Jobs
   listJobs: (targetId?: string) =>
-    request<UpgradeJob[]>(targetId ? `/api/jobs?target_id=${targetId}` : '/api/jobs'),
+    request<UpgradeJob[]>(targetId ? `/api/jobs?target_id=${encodeURIComponent(targetId)}` : '/api/jobs'),
+  listJobsPage: async (
+    params: { targetId?: string; status?: string; search?: string; limit?: number; offset?: number } = {}
+  ): Promise<{ items: UpgradeJob[]; total: number }> => {
+    const qs = new URLSearchParams();
+    if (params.targetId) qs.set('target_id', params.targetId);
+    if (params.status && params.status !== 'all') qs.set('status_filter', params.status);
+    if (params.search) qs.set('search', params.search);
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params.offset !== undefined) qs.set('offset', String(params.offset));
+    const s = qs.toString();
+    const { data, headers } = await requestWithHeaders<UpgradeJob[]>(`/api/jobs${s ? `?${s}` : ''}`);
+    const rawTotal = headers.get('X-Total-Count');
+    const total = rawTotal !== null && !Number.isNaN(Number(rawTotal)) ? Number(rawTotal) : data.length;
+    return { items: data, total };
+  },
+  deleteJob: (jobId: string) =>
+    request<{ ok: boolean; deleted: number; id: string }>(`/api/jobs/${jobId}`, { method: 'DELETE' }),
+  deleteFinishedJobs: (
+    params: { status?: 'completed' | 'failed' | 'cancelled' | 'rolled_back' | 'finished'; targetId?: string } = {}
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set('status_filter', params.status || 'completed');
+    if (params.targetId) qs.set('target_id', params.targetId);
+    return request<{ ok: boolean; deleted: number }>(`/api/jobs?${qs.toString()}`, { method: 'DELETE' });
+  },
   getJob: (jobId: string) => request<UpgradeJob>(`/api/jobs/${jobId}`),
   getJobEvents: (jobId: string) => request<UpgradeEvent[]>(`/api/jobs/${jobId}/events`),
   getJobBackups: (jobId: string) => request<BackupRecord[]>(`/api/jobs/${jobId}/backups`),

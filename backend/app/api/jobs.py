@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect, status
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.engine import ApprovalDecision, ai_upgrade_manager
@@ -30,23 +30,141 @@ from app.schemas.schemas import (
 
 router = APIRouter(tags=["jobs"])
 
+_TERMINAL_JOB_STATUSES = ("completed", "failed", "cancelled", "rolled_back")
+
+
+def _apply_job_filters(
+    stmt,
+    *,
+    target_id: str | None = None,
+    status_filter: str | None = None,
+    search: str | None = None,
+):
+    if target_id:
+        stmt = stmt.where(UpgradeJob.target_id == target_id)
+    if status_filter and status_filter != "all":
+        sf = status_filter.strip().lower()
+        if sf == "active":
+            stmt = stmt.where(UpgradeJob.status.notin_(_TERMINAL_JOB_STATUSES))
+        elif sf == "finished":
+            stmt = stmt.where(UpgradeJob.status.in_(_TERMINAL_JOB_STATUSES))
+        else:
+            stmt = stmt.where(UpgradeJob.status == sf)
+    if search and search.strip():
+        pat = f"%{search.strip().lower()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(Target.name).like(pat),
+                func.lower(UpgradeJob.id).like(pat),
+                func.lower(UpgradeJob.summary).like(pat),
+                func.lower(func.coalesce(UpgradeJob.error_message, "")).like(pat),
+            )
+        )
+    return stmt
+
 
 @router.get("/api/jobs", response_model=list[UpgradeJobResponse])
 async def list_jobs(
+    response: Response,
     target_id: str | None = None,
+    status_filter: str | None = None,
+    search: str | None = None,
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> list[UpgradeJobResponse]:
-    q = select(UpgradeJob, Target.name).join(Target, Target.id == UpgradeJob.target_id)
-    if target_id:
-        q = q.where(UpgradeJob.target_id == target_id)
-    rows = (await db.execute(q.order_by(UpgradeJob.started_at.desc()).limit(100))).all()
+    count_q = _apply_job_filters(
+        select(func.count(UpgradeJob.id)).select_from(UpgradeJob).join(Target, Target.id == UpgradeJob.target_id),
+        target_id=target_id,
+        status_filter=status_filter,
+        search=search,
+    )
+    total = int((await db.execute(count_q)).scalar_one())
+    response.headers["X-Total-Count"] = str(total)
+
+    q = _apply_job_filters(
+        select(UpgradeJob, Target.name).join(Target, Target.id == UpgradeJob.target_id),
+        target_id=target_id,
+        status_filter=status_filter,
+        search=search,
+    )
+    rows = (await db.execute(q.order_by(UpgradeJob.started_at.desc()).offset(offset).limit(limit))).all()
     out: list[UpgradeJobResponse] = []
     for job, tname in rows:
         item = UpgradeJobResponse.model_validate(job)
         item.target_name = tname
         out.append(item)
     return out
+
+
+@router.delete("/api/jobs")
+async def delete_finished_jobs(
+    status_filter: str = Query(default="completed"),
+    target_id: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    """Bulk-delete finished upgrade runs (defaults to completed only). Preserves BackupRecords."""
+    sf = status_filter.strip().lower()
+    if sf == "finished":
+        allowed_statuses = list(_TERMINAL_JOB_STATUSES)
+    elif sf in _TERMINAL_JOB_STATUSES:
+        allowed_statuses = [sf]
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only finished job statuses (completed, failed, cancelled, rolled_back, or finished) can be bulk-deleted",
+        )
+
+    q = select(UpgradeJob.id).where(UpgradeJob.status.in_(allowed_statuses))
+    if target_id:
+        q = q.where(UpgradeJob.target_id == target_id)
+    candidate_ids = list((await db.execute(q)).scalars().all())
+    # Never delete any job that somehow still has a live asyncio task handle
+    deletable_ids = [
+        jid
+        for jid in candidate_ids
+        if not ((h := ai_upgrade_manager.get_handle(jid)) and h.task and not h.task.done())
+    ]
+    if not deletable_ids:
+        return {"ok": True, "deleted": 0}
+
+    # Unlink backups so pre-upgrade snapshots remain intact in the Backups browser
+    for i in range(0, len(deletable_ids), 400):
+        chunk = deletable_ids[i : i + 400]
+        await db.execute(
+            update(BackupRecord).where(BackupRecord.upgrade_job_id.in_(chunk)).values(upgrade_job_id=None)
+        )
+        await db.execute(delete(UpgradeEvent).where(UpgradeEvent.job_id.in_(chunk)))
+        await db.execute(delete(UpgradeJob).where(UpgradeJob.id.in_(chunk)))
+    await db.commit()
+    return {"ok": True, "deleted": len(deletable_ids)}
+
+
+@router.delete("/api/jobs/{job_id}")
+async def delete_job(
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    """Delete a single finished upgrade run and its event log. Preserves BackupRecords."""
+    job = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == job_id))).scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upgrade job not found")
+
+    handle = ai_upgrade_manager.get_handle(job_id)
+    if job.status not in _TERMINAL_JOB_STATUSES or (handle and handle.task and not handle.task.done()):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot delete active upgrade job (status: {job.status}) — abort it first",
+        )
+
+    await db.execute(update(BackupRecord).where(BackupRecord.upgrade_job_id == job_id).values(upgrade_job_id=None))
+    await db.execute(delete(UpgradeEvent).where(UpgradeEvent.job_id == job_id))
+    await db.execute(delete(UpgradeJob).where(UpgradeJob.id == job_id))
+    await db.commit()
+    return {"ok": True, "deleted": 1, "id": job_id}
 
 
 @router.post("/api/jobs", response_model=UpgradeJobResponse, status_code=status.HTTP_201_CREATED)

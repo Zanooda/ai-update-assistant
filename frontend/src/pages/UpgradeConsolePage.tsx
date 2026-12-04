@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -19,12 +19,14 @@ import {
 import { api, createJobWebSocket } from '../api/client';
 import { RiskBadge, StatusBadge } from '../components/Badges';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import type { BackupRecord, UpgradeEvent, UpgradeJob } from '../types';
 
 const PHASES = ['planning', 'backing_up', 'upgrading', 'verifying', 'completed'];
 
 export function UpgradeConsolePage() {
   const { jobId } = useParams<{ jobId: string }>();
+  const navigate = useNavigate();
   const [job, setJob] = useState<UpgradeJob | null>(null);
   const [events, setEvents] = useState<UpgradeEvent[]>([]);
   const [backups, setBackups] = useState<BackupRecord[]>([]);
@@ -34,6 +36,8 @@ export function UpgradeConsolePage() {
   const [selectedOptions, setSelectedOptions] = useState<Set<string>>(new Set());
   const [resumeNote, setResumeNote] = useState('');
   const [resuming, setResuming] = useState(false);
+  const [deletingRun, setDeletingRun] = useState(false);
+  const [submittingApproval, setSubmittingApproval] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const [wsConnected, setWsConnected] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -50,44 +54,85 @@ export function UpgradeConsolePage() {
 
   useEffect(() => {
     if (!jobId) return;
-    refreshJob();
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let reconnectDelay = 1500;
 
-    const ws = createJobWebSocket(jobId);
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
-    ws.onmessage = (msg) => {
-      try {
-        const data = JSON.parse(msg.data);
-        if (data.kind === 'replay') {
-          setEvents(data.events || []);
-        } else if (data.kind === 'event' && data.event) {
-          setEvents((prev) => {
-            if (prev.some((e) => e.id === data.event.id)) return prev;
-            return [...prev, data.event];
-          });
-          if (['status_change', 'approval_request', 'backup', 'plan', 'diff_summary'].includes(data.event.event_type)) {
-            refreshJob();
+    refreshJob().catch(() => {});
+
+    const connect = () => {
+      if (disposed) return;
+      ws = createJobWebSocket(jobId);
+      ws.onopen = () => {
+        if (disposed) return;
+        setWsConnected(true);
+        reconnectDelay = 1500;
+        refreshJob().catch(() => {});
+      };
+      ws.onclose = () => {
+        if (disposed) return;
+        setWsConnected(false);
+        reconnectTimer = window.setTimeout(() => {
+          reconnectDelay = Math.min(reconnectDelay * 1.5, 10000);
+          connect();
+        }, reconnectDelay);
+      };
+      ws.onerror = () => {
+        ws?.close();
+      };
+      ws.onmessage = (msg) => {
+        try {
+          const data = JSON.parse(msg.data);
+          if (data.kind === 'replay') {
+            setEvents(data.events || []);
+          } else if (data.kind === 'event' && data.event) {
+            setEvents((prev) => {
+              if (prev.some((e) => e.id === data.event.id)) return prev;
+              return [...prev, data.event];
+            });
+            if (['status_change', 'approval_request', 'backup', 'plan', 'diff_summary'].includes(data.event.event_type)) {
+              refreshJob().catch(() => {});
+            }
+          } else if (data.kind === 'stream_chunk') {
+            setLiveStreams((prev) => ({
+              ...prev,
+              [data.call_id]: (prev[data.call_id] || '') + data.chunk,
+            }));
           }
-        } else if (data.kind === 'stream_chunk') {
-          setLiveStreams((prev) => ({
-            ...prev,
-            [data.call_id]: (prev[data.call_id] || '') + data.chunk,
-          }));
+        } catch {
+          // ignore malformed frames
         }
-      } catch {
-        // ignore malformed frames
-      }
+      };
     };
 
-    const ping = setInterval(() => {
-      if (ws.readyState === WebSocket.OPEN) ws.send('ping');
+    connect();
+
+    const ping = window.setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send('ping');
     }, 20000);
 
     return () => {
-      clearInterval(ping);
-      ws.close();
+      disposed = true;
+      window.clearInterval(ping);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      ws?.close();
     };
   }, [jobId]);
+
+  // Fallback silent sync if WebSocket is disconnected or while a job is still active
+  const isTerminalJob = Boolean(job && ['completed', 'failed', 'cancelled', 'rolled_back'].includes(job.status));
+  useAutoRefresh(
+    async () => {
+      if (!jobId) return;
+      const [j, b, evs] = await Promise.all([api.getJob(jobId), api.getJobBackups(jobId), api.getJobEvents(jobId)]);
+      setJob(j);
+      setBackups(b);
+      setEvents(evs);
+    },
+    wsConnected ? 15000 : 4000,
+    { enabled: Boolean(jobId) && (!isTerminalJob || !wsConnected) }
+  );
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -107,15 +152,24 @@ export function UpgradeConsolePage() {
   };
 
   const handleApprove = async (approved: boolean) => {
-    if (!jobId) return;
-    await api.approveJob(
-      jobId,
-      approved,
-      approved && job?.pending_action_json?.kind === 'command_approval' ? editedCommand : undefined,
-      rejectFeedback
-    );
-    setRejectFeedback('');
-    await refreshJob();
+    if (!jobId || submittingApproval) return;
+    setSubmittingApproval(true);
+    try {
+      await api.approveJob(
+        jobId,
+        approved,
+        approved && job?.pending_action_json?.kind === 'command_approval' ? editedCommand : undefined,
+        rejectFeedback
+      );
+      setRejectFeedback('');
+      // Optimistically clear the pending banner immediately so the button responds instantaneously
+      setJob((prev) => (prev ? { ...prev, pending_action_json: null } : prev));
+      setTimeout(() => {
+        refreshJob().catch(() => {});
+      }, 250);
+    } finally {
+      setSubmittingApproval(false);
+    }
   };
 
   const handleChat = async (e: React.FormEvent) => {
@@ -144,6 +198,26 @@ export function UpgradeConsolePage() {
       await refreshJob();
     } finally {
       setResuming(false);
+    }
+  };
+
+  const handleDeleteRun = async () => {
+    if (!jobId || !job) return;
+    if (
+      !confirm(
+        `Delete upgrade run #${job.id.slice(0, 8)}?\n\nThis removes the run history and console logs. Any pre-upgrade backups/snapshots are preserved.`
+      )
+    ) {
+      return;
+    }
+    setDeletingRun(true);
+    try {
+      await api.deleteJob(jobId);
+      navigate('/jobs');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to delete upgrade run');
+    } finally {
+      setDeletingRun(false);
     }
   };
 
@@ -176,7 +250,7 @@ export function UpgradeConsolePage() {
           </div>
         </div>
 
-        {!isTerminal && (
+        {!isTerminal ? (
           <div className="grid grid-cols-3 sm:flex items-center gap-2 w-full sm:w-auto">
             <button
               onClick={() => handleControl('pause')}
@@ -197,6 +271,17 @@ export function UpgradeConsolePage() {
               <Square className="w-3.5 h-3.5" /> Abort
             </button>
           </div>
+        ) : (
+          <button
+            type="button"
+            onClick={handleDeleteRun}
+            disabled={deletingRun}
+            className="px-3 py-2 sm:py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 border border-red-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
+            title="Delete this finished upgrade run (preserves backups)"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {deletingRun ? 'Deleting...' : 'Delete Run'}
+          </button>
         )}
       </div>
 
@@ -468,20 +553,27 @@ export function UpgradeConsolePage() {
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
                 onClick={() => handleApprove(true)}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white flex items-center gap-1.5"
+                disabled={submittingApproval}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5"
               >
                 <Check className="w-4 h-4" />
-                {pending.kind === 'plan_approval' ? 'Approve Plan & Run' : 'Approve & Execute'}
+                {submittingApproval
+                  ? 'Approving...'
+                  : pending.kind === 'plan_approval'
+                    ? 'Approve Plan & Run'
+                    : 'Approve & Execute'}
               </button>
               <input
                 value={rejectFeedback}
                 onChange={(e) => setRejectFeedback(e.target.value)}
+                disabled={submittingApproval}
                 placeholder="Optional feedback or alternative instruction if rejecting..."
-                className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
+                className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900 disabled:opacity-50"
               />
               <button
                 onClick={() => handleApprove(false)}
-                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-xs font-semibold text-white flex items-center gap-1.5"
+                disabled={submittingApproval}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5"
               >
                 <X className="w-4 h-4" />
                 {pending.kind === 'plan_approval' ? 'Cancel Plan' : 'Reject'}

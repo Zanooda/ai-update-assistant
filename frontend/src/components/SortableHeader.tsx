@@ -1,9 +1,10 @@
 import type { MouseEvent } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
 import { ColumnResizeHandle } from './ResizableTable';
-import type { Vulnerability } from '../types';
+import type { Target, Vulnerability } from '../types';
 
 export type SortDir = 'asc' | 'desc';
+export type TargetSortKey = 'name' | 'software_count' | 'fixable' | 'unfixed' | 'total_cves';
 export type VulnSortKey =
   | 'cve_id'
   | 'severity'
@@ -74,6 +75,79 @@ export function sortVulnerabilities(
     }
     if (cmp === 0) {
       cmp = natCmp(a.cve_id || '', b.cve_id || '');
+    }
+    return cmp * mul;
+  });
+}
+
+function sumCounts(counts?: Record<string, number>): number {
+  return Object.values(counts || {}).reduce((acc, n) => acc + (n || 0), 0);
+}
+
+function compareSevBuckets(
+  aCounts: Record<string, number>,
+  bCounts: Record<string, number>,
+  aMinus?: Record<string, number>,
+  bMinus?: Record<string, number>
+): number {
+  for (const sev of ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const) {
+    const av = Math.max(0, (aCounts[sev] || 0) - (aMinus?.[sev] || 0));
+    const bv = Math.max(0, (bCounts[sev] || 0) - (bMinus?.[sev] || 0));
+    if (av !== bv) return av - bv;
+  }
+  return 0;
+}
+
+export function sortTargets(
+  items: Target[],
+  sortKey: TargetSortKey | null,
+  sortDir: SortDir
+): Target[] {
+  if (!sortKey) return items;
+  const mul = sortDir === 'asc' ? 1 : -1;
+  return [...items].sort((a, b) => {
+    let cmp = 0;
+    const aOpen = sumCounts(a.vuln_counts);
+    const bOpen = sumCounts(b.vuln_counts);
+    const aFix = sumCounts(a.fixable_vuln_counts);
+    const bFix = sumCounts(b.fixable_vuln_counts);
+    const aUnfix = Math.max(0, aOpen - aFix);
+    const bUnfix = Math.max(0, bOpen - bFix);
+
+    switch (sortKey) {
+      case 'name':
+        cmp = natCmp(a.name || '', b.name || '');
+        break;
+      case 'software_count':
+        cmp = (a.software_count || 0) - (b.software_count || 0);
+        break;
+      case 'fixable':
+        cmp = aFix - bFix;
+        if (cmp === 0) {
+          cmp = compareSevBuckets(a.fixable_vuln_counts || {}, b.fixable_vuln_counts || {});
+        }
+        if (cmp === 0) cmp = aOpen - bOpen;
+        break;
+      case 'unfixed':
+        cmp = aUnfix - bUnfix;
+        if (cmp === 0) {
+          cmp = compareSevBuckets(
+            a.vuln_counts || {},
+            b.vuln_counts || {},
+            a.fixable_vuln_counts,
+            b.fixable_vuln_counts
+          );
+        }
+        break;
+      case 'total_cves':
+        cmp = aOpen - bOpen;
+        if (cmp === 0) cmp = aFix - bFix;
+        if (cmp === 0) cmp = compareSevBuckets(a.vuln_counts || {}, b.vuln_counts || {});
+        break;
+    }
+    if (cmp === 0) {
+      // Tie-break alphabetically by name regardless of sort direction
+      return natCmp(a.name || '', b.name || '');
     }
     return cmp * mul;
   });

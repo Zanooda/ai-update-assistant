@@ -1,6 +1,8 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   PackageSearch,
   Pencil,
@@ -13,6 +15,8 @@ import {
 import { api } from '../api/client';
 import { JumphostChainPill, StatusBadge, TargetTypeIcon } from '../components/Badges';
 import { ResizableTh, useColumnWidths } from '../components/ResizableTable';
+import { SortableTh, sortTargets, type SortDir, type TargetSortKey } from '../components/SortableHeader';
+import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import type {
   AutonomyMode,
   AutoRemediateSeverity,
@@ -35,6 +39,43 @@ export function TargetsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, ConnectionTestResponse>>({});
   const [error, setError] = useState('');
+
+  // Sort state (persisted per browser)
+  const [sortKey, setSortKey] = useState<TargetSortKey>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('ua_targets_sort_v1') || 'null');
+      if (saved && ['name', 'software_count', 'fixable', 'unfixed', 'total_cves'].includes(saved.key)) {
+        return saved.key as TargetSortKey;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'name';
+  });
+  const [sortDir, setSortDir] = useState<SortDir>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('ua_targets_sort_v1') || 'null');
+      if (saved && (saved.dir === 'asc' || saved.dir === 'desc')) {
+        return saved.dir as SortDir;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'asc';
+  });
+
+  const handleSort = (key: TargetSortKey) => {
+    const nextDir: SortDir = sortKey === key ? (sortDir === 'asc' ? 'desc' : 'asc') : key === 'name' ? 'asc' : 'desc';
+    setSortKey(key);
+    setSortDir(nextDir);
+    try {
+      localStorage.setItem('ua_targets_sort_v1', JSON.stringify({ key, dir: nextDir }));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const sortedTargets = useMemo(() => sortTargets(targets, sortKey, sortDir), [targets, sortKey, sortDir]);
 
   // Form state
   const [name, setName] = useState('');
@@ -67,19 +108,21 @@ export function TargetsPage() {
   const [kvNamespace, setKvNamespace] = useState('');
   const [kvVmName, setKvVmName] = useState('');
 
-  const load = async () => {
+  const load = async (silent = false) => {
     try {
       const [t, c] = await Promise.all([api.listTargets(), api.listCredentials()]);
       setTargets(t);
       setCreds(c);
     } catch (err: any) {
-      setError(err.message);
+      if (!silent) setError(err.message);
     }
   };
 
   useEffect(() => {
-    load();
+    load(false);
   }, []);
+
+  useAutoRefresh(() => load(true), 10000, { enabled: !showModal && !showImportModal && busyId === null });
 
   const sshCreds = creds.filter((c) => c.kind === 'ssh');
   const hyperCreds = creds.filter((c) => c.kind === 'hypervisor_proxmox' || c.kind === 'hypervisor_hetzner' || c.kind === 'kubeconfig');
@@ -343,9 +386,39 @@ export function TargetsPage() {
         </div>
       ) : (
         <>
-        {/* Phones and the unfolded Duo: one card per system */}
+        {/* Phones and the unfolded Duo: sort bar + one card per system */}
+        <div className="md:hidden flex items-center gap-1.5 overflow-x-auto pb-1">
+          <span className="text-[11px] text-slate-500 shrink-0 mr-0.5">Sort:</span>
+          {(
+            [
+              { key: 'name', label: 'Name' },
+              { key: 'fixable', label: 'Fixable CVEs' },
+              { key: 'unfixed', label: 'Unfixed CVEs' },
+              { key: 'total_cves', label: 'Total CVEs' },
+              { key: 'software_count', label: 'PKGs' },
+            ] as const
+          ).map((opt) => {
+            const active = sortKey === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => handleSort(opt.key)}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border inline-flex items-center gap-1 shrink-0 transition-colors ${
+                  active
+                    ? 'bg-blue-50 text-blue-700 border-blue-300'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {opt.label}
+                {active && (sortDir === 'asc' ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
+              </button>
+            );
+          })}
+        </div>
+
         <ul className="md:hidden space-y-3">
-          {targets.map((t) => {
+          {sortedTargets.map((t) => {
             const tr = testResults[t.id];
             const openTotal = Object.values(t.vuln_counts || {}).reduce((a, b) => a + b, 0);
             const fx = t.fixable_vuln_counts || {};
@@ -499,38 +572,50 @@ export function TargetsPage() {
           >
             <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
               <tr>
-                <ResizableTh
+                <SortableTh
+                  label="System"
+                  sortKey="name"
+                  activeKey={sortKey}
+                  activeDir={sortDir}
+                  onSort={handleSort}
                   width={colW.system}
                   onResizeStart={(e) => resizeCol('system', e)}
                   onResetWidth={() => resetCol('system')}
                   className="px-3 py-2.5"
-                >
-                  System
-                </ResizableTh>
-                <ResizableTh
+                />
+                <SortableTh
+                  label="PKGs"
+                  sortKey="software_count"
+                  activeKey={sortKey}
+                  activeDir={sortDir}
+                  onSort={handleSort}
                   width={colW.pkgs}
                   onResizeStart={(e) => resizeCol('pkgs', e)}
                   onResetWidth={() => resetCol('pkgs')}
                   className="px-3 py-2.5 text-right"
-                >
-                  PKGs
-                </ResizableTh>
-                <ResizableTh
+                />
+                <SortableTh
+                  label="Fixable CVEs"
+                  sortKey="fixable"
+                  activeKey={sortKey}
+                  activeDir={sortDir}
+                  onSort={handleSort}
                   width={colW.fixable}
                   onResizeStart={(e) => resizeCol('fixable', e)}
                   onResetWidth={() => resetCol('fixable')}
                   className="px-3 py-2.5"
-                >
-                  Fixable CVEs
-                </ResizableTh>
-                <ResizableTh
+                />
+                <SortableTh
+                  label="Unfixed CVEs"
+                  sortKey="unfixed"
+                  activeKey={sortKey}
+                  activeDir={sortDir}
+                  onSort={handleSort}
                   width={colW.unfixed}
                   onResizeStart={(e) => resizeCol('unfixed', e)}
                   onResetWidth={() => resetCol('unfixed')}
                   className="px-3 py-2.5"
-                >
-                  Unfixed CVEs
-                </ResizableTh>
+                />
                 <ResizableTh
                   width={colW.actions}
                   onResizeStart={(e) => resizeCol('actions', e)}
@@ -542,7 +627,7 @@ export function TargetsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {targets.map((t) => {
+              {sortedTargets.map((t) => {
                 const tr = testResults[t.id];
                 const openTotal = Object.values(t.vuln_counts || {}).reduce((a, b) => a + b, 0);
                 const fx = t.fixable_vuln_counts || {};

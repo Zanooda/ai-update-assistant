@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { StatusBadge } from '../components/Badges';
+import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import type { DashboardSummary } from '../types';
 
 export function DashboardPage() {
@@ -18,21 +19,26 @@ export function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const load = async () => {
-    setLoading(true);
-    setError('');
+  const load = async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       setSummary(await api.dashboard());
+      setError('');
     } catch (err: any) {
-      setError(err.message);
+      if (!silent) setError(err.message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    load();
+    load(false);
   }, []);
+
+  useAutoRefresh(() => load(true), 8000);
 
   if (loading && !summary) {
     return <div className="text-slate-500 text-sm">Loading fleet dashboard...</div>;
@@ -69,7 +75,7 @@ export function DashboardPage() {
         </div>
         <div className="flex items-center gap-2">
           <button
-            onClick={load}
+            onClick={() => load(false)}
             className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 flex items-center gap-1.5 border border-slate-300"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />

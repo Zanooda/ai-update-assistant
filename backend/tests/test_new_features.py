@@ -1085,6 +1085,9 @@ def test_docker_deployment_discovery_prompt_and_context():
     assert "com.docker.compose.project.config_files" in prompt
     assert ".env" in prompt
     assert "Portainer" in prompt
+    assert "autoremove --purge" in prompt
+    assert "fallback kernel" in prompt
+    assert "docker image rm" in prompt
 
     items = [
         SoftwareItem(
@@ -1198,3 +1201,100 @@ async def test_fail_job_recovers_from_aborted_session(db_session_factory, test_s
         assert saved.finished_at is not None
         evs = (await check_db.execute(select(UpgradeEvent).where(UpgradeEvent.job_id == "abort-j1"))).scalars().all()
         assert [e.event_type for e in evs] == ["error", "status_change"]
+
+
+@pytest.mark.asyncio
+async def test_jobs_pagination_and_delete_endpoints(db_session_factory, test_settings, test_vault):
+    """GET /api/jobs supports limit/offset/status/search + X-Total-Count, and DELETE removes finished runs while preserving backups."""
+    from datetime import datetime, timedelta, timezone
+    import httpx
+
+    from app.api.deps import get_vault
+    from app.core.config import get_settings
+    from app.core.database import get_db
+    from app.main import create_app
+    from app.models.models import BackupRecord, Target, UpgradeEvent, UpgradeJob
+
+    base_ts = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    async with db_session_factory() as db:
+        t1 = Target(id="pg-t1", name="alpha-host", target_type="linux_ssh", status="online")
+        t2 = Target(id="pg-t2", name="beta-host", target_type="docker_host", status="online")
+        db.add_all([t1, t2])
+        db.add_all(
+            [
+                UpgradeJob(id="pg-j1", target_id=t1.id, status="completed", summary="Done 1", started_at=base_ts + timedelta(minutes=1)),
+                UpgradeJob(id="pg-j2", target_id=t1.id, status="completed", summary="Done 2", started_at=base_ts + timedelta(minutes=2)),
+                UpgradeJob(id="pg-j3", target_id=t2.id, status="failed", error_message="Disk full", started_at=base_ts + timedelta(minutes=3)),
+                UpgradeJob(id="pg-j4", target_id=t2.id, status="upgrading", started_at=base_ts + timedelta(minutes=4)),
+                UpgradeJob(id="pg-j5", target_id=t1.id, status="completed", summary="Done 5", started_at=base_ts + timedelta(minutes=5)),
+            ]
+        )
+        db.add(UpgradeEvent(id="pg-ev1", job_id="pg-j1", seq=1, event_type="status_change", payload_json={"status": "completed"}))
+        db.add(
+            BackupRecord(
+                id="pg-bak1",
+                target_id=t1.id,
+                upgrade_job_id="pg-j1",
+                provider="host_snapshot",
+                status="created",
+                snapshot_ref="snap-preserve-me",
+            )
+        )
+        await db.commit()
+
+    app = create_app()
+
+    async def _override_db():
+        async with db_session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_settings] = lambda: test_settings
+    app.dependency_overrides[get_vault] = lambda: test_vault
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        r_setup = await client.post("/api/auth/setup", json={"username": "admin", "password": "strongpassword123"})
+        headers = {"Authorization": f"Bearer {r_setup.json()['access_token']}"}
+
+        # Page 1 (limit=2, offset=0) ordered newest first -> pg-j5, pg-j4
+        r1 = await client.get("/api/jobs", params={"limit": 2, "offset": 0}, headers=headers)
+        assert r1.status_code == 200
+        assert r1.headers.get("X-Total-Count") == "5"
+        assert [j["id"] for j in r1.json()] == ["pg-j5", "pg-j4"]
+
+        # Page 2 (limit=2, offset=2) -> pg-j3, pg-j2
+        r2 = await client.get("/api/jobs", params={"limit": 2, "offset": 2}, headers=headers)
+        assert r2.status_code == 200
+        assert r2.headers.get("X-Total-Count") == "5"
+        assert [j["id"] for j in r2.json()] == ["pg-j3", "pg-j2"]
+
+        # Filter by status=completed & search=beta
+        r_comp = await client.get("/api/jobs", params={"status_filter": "completed"}, headers=headers)
+        assert r_comp.headers.get("X-Total-Count") == "3"
+        r_search = await client.get("/api/jobs", params={"search": "disk full"}, headers=headers)
+        assert r_search.headers.get("X-Total-Count") == "1"
+        assert r_search.json()[0]["id"] == "pg-j3"
+
+        # Active job cannot be deleted
+        r_active_del = await client.delete("/api/jobs/pg-j4", headers=headers)
+        assert r_active_del.status_code == 409
+
+        # Deleting a single completed job cascades events but preserves backup record
+        r_del1 = await client.delete("/api/jobs/pg-j1", headers=headers)
+        assert r_del1.status_code == 200
+        assert r_del1.json()["deleted"] == 1
+
+        async with db_session_factory() as check_db:
+            assert (await check_db.execute(select(UpgradeJob).where(UpgradeJob.id == "pg-j1"))).scalar_one_or_none() is None
+            assert (await check_db.execute(select(UpgradeEvent).where(UpgradeEvent.job_id == "pg-j1"))).scalars().all() == []
+            bak = (await check_db.execute(select(BackupRecord).where(BackupRecord.id == "pg-bak1"))).scalar_one()
+            assert bak.upgrade_job_id is None
+
+        # Bulk delete remaining completed jobs (pg-j2, pg-j5) while keeping failed (pg-j3) and upgrading (pg-j4)
+        r_bulk = await client.delete("/api/jobs", params={"status_filter": "completed"}, headers=headers)
+        assert r_bulk.status_code == 200
+        assert r_bulk.json()["deleted"] == 2
+
+        r_after = await client.get("/api/jobs", headers=headers)
+        assert r_after.headers.get("X-Total-Count") == "2"
+        assert {j["id"] for j in r_after.json()} == {"pg-j3", "pg-j4"}

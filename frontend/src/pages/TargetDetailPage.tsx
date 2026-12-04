@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Bot,
+  ChevronLeft,
+  ChevronRight,
   DatabaseBackup,
   PackageSearch,
   RotateCcw,
@@ -15,6 +17,7 @@ import { JumphostChainPill, SeverityBadge, StatusBadge, TargetTypeIcon } from '.
 import { ResizableTh, useColumnWidths } from '../components/ResizableTable';
 import { SortableTh, sortVulnerabilities, type SortDir, type VulnSortKey } from '../components/SortableHeader';
 import { VulnCard, MobileSortBar } from '../components/VulnCards';
+import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import type {
   AutonomyMode,
   AutoRemediateSeverity,
@@ -33,6 +36,11 @@ export function TargetDetailPage() {
   const [vulns, setVulns] = useState<Vulnerability[]>([]);
   const [backups, setBackups] = useState<BackupRecord[]>([]);
   const [jobs, setJobs] = useState<UpgradeJob[]>([]);
+  const [jobsTotal, setJobsTotal] = useState(0);
+  const [jobsPage, setJobsPage] = useState(1);
+  const jobsPageSize = 10;
+  const [deletingJobId, setDeletingJobId] = useState<string | null>(null);
+  const [clearingCompletedJobs, setClearingCompletedJobs] = useState(false);
   const [tab, setTab] = useState<'cves' | 'software' | 'backups' | 'probes' | 'jobs'>('cves');
   const [swSearch, setSwSearch] = useState('');
   const [swObsoleteOnly, setSwObsoleteOnly] = useState(false);
@@ -127,10 +135,26 @@ export function TargetDetailPage() {
     setVulns(v);
   };
 
-  const loadAll = async () => {
+  const loadTargetJobs = async (pageNum = jobsPage) => {
+    if (!targetId) return;
+    const res = await api.listJobsPage({
+      targetId,
+      limit: jobsPageSize,
+      offset: (pageNum - 1) * jobsPageSize,
+    });
+    if (res.items.length === 0 && res.total > 0 && pageNum > 1) {
+      const nextPage = Math.max(1, Math.ceil(res.total / jobsPageSize));
+      setJobsPage(nextPage);
+      return;
+    }
+    setJobs(res.items);
+    setJobsTotal(res.total);
+  };
+
+  const loadAll = async (silent = false) => {
     if (!targetId) return;
     try {
-      const [t, sw, v, b, j] = await Promise.all([
+      const [t, sw, v, b, jPage] = await Promise.all([
         api.getTarget(targetId),
         api.listTargetSoftware(targetId),
         api.listTargetVulns(targetId, {
@@ -141,22 +165,37 @@ export function TargetDetailPage() {
           search: cveSearch.trim() || undefined,
         }),
         api.listTargetBackups(targetId),
-        api.listJobs(targetId),
+        api.listJobsPage({ targetId, limit: jobsPageSize, offset: (jobsPage - 1) * jobsPageSize }),
       ]);
       setTarget(t);
-      setAutonomyMode(t.autonomy_mode === 'interactive' || t.autonomy_mode === 'semi_autonomous' ? 'plan_approval' : t.autonomy_mode);
+      if (!silent) {
+        setAutonomyMode(
+          t.autonomy_mode === 'interactive' || t.autonomy_mode === 'semi_autonomous' ? 'plan_approval' : t.autonomy_mode
+        );
+      }
       setSoftware(sw);
       setVulns(v);
       setBackups(b);
-      setJobs(j);
+      setJobs(jPage.items);
+      setJobsTotal(jPage.total);
     } catch (err: any) {
-      setError(err.message);
+      if (!silent) setError(err.message);
     }
   };
 
   useEffect(() => {
-    loadAll();
+    setJobsPage(1);
+    loadAll(false);
   }, [targetId]);
+
+  useEffect(() => {
+    if (!targetId) return;
+    loadTargetJobs(jobsPage).catch(() => {});
+  }, [jobsPage]);
+
+  useAutoRefresh(() => loadAll(true), 10000, {
+    enabled: Boolean(targetId) && !showUpgradeModal && !showPolicyModal && !busy,
+  });
 
   useEffect(() => {
     if (!targetId) return;
@@ -537,7 +576,7 @@ export function TargetDetailPage() {
           { id: 'software', label: `Software Inventory (${software.length})` },
           { id: 'backups', label: `Snapshots & Backups (${backups.length})` },
           { id: 'probes', label: `Health Probes (${(target.health_probes_json || []).length})` },
-          { id: 'jobs', label: `AI Upgrade Jobs (${jobs.length})` },
+          { id: 'jobs', label: `AI Upgrade Jobs (${jobsTotal})` },
         ].map((t) => (
           <button
             key={t.id}
@@ -1131,36 +1170,142 @@ export function TargetDetailPage() {
       )}
 
       {tab === 'jobs' && (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
+          {jobsTotal > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-slate-500">
+                Showing {Math.min(jobsTotal, (jobsPage - 1) * jobsPageSize + 1)}–
+                {Math.min(jobsTotal, (jobsPage - 1) * jobsPageSize + jobs.length)} of {jobsTotal} run
+                {jobsTotal === 1 ? '' : 's'}
+              </div>
+              <button
+                type="button"
+                disabled={clearingCompletedJobs}
+                onClick={async () => {
+                  if (
+                    !targetId ||
+                    !confirm(
+                      'Delete ALL completed upgrade runs for this target?\n\nPre-upgrade backups/snapshots are preserved.'
+                    )
+                  ) {
+                    return;
+                  }
+                  setClearingCompletedJobs(true);
+                  try {
+                    const res = await api.deleteFinishedJobs({ status: 'completed', targetId });
+                    setNotice(
+                      res.deleted > 0
+                        ? `Deleted ${res.deleted} completed upgrade run${res.deleted === 1 ? '' : 's'}.`
+                        : 'No completed upgrade runs to delete for this target.'
+                    );
+                    await loadTargetJobs(jobsPage);
+                  } catch (err: any) {
+                    setError(err?.message || 'Failed to delete completed upgrade runs');
+                  } finally {
+                    setClearingCompletedJobs(false);
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 border border-red-200 flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {clearingCompletedJobs ? 'Deleting...' : 'Delete Completed'}
+              </button>
+            </div>
+          )}
+
           {jobs.length === 0 ? (
             <div className="p-8 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
               No AI upgrade jobs run on this target yet.
             </div>
           ) : (
-            jobs.map((j) => (
-              <Link
-                key={j.id}
-                to={`/jobs/${j.id}`}
-                className="block p-4 rounded-xl bg-white border border-slate-200 hover:border-blue-400 transition-colors"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-sm font-medium text-slate-900">
-                    <Bot className="w-4 h-4 text-blue-600" />
-                    Job {j.id.slice(0, 8)} · {j.autonomy_mode}
+            jobs.map((j) => {
+              const canDelete = ['completed', 'failed', 'cancelled', 'rolled_back'].includes(j.status);
+              return (
+                <div
+                  key={j.id}
+                  className="p-4 rounded-xl bg-white border border-slate-200 hover:border-blue-400 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <Link
+                      to={`/jobs/${j.id}`}
+                      className="flex items-center gap-2 text-sm font-medium text-slate-900 hover:text-blue-700 min-w-0 flex-1"
+                    >
+                      <Bot className="w-4 h-4 text-blue-600 shrink-0" />
+                      <span className="truncate">
+                        Job {j.id.slice(0, 8)} · {j.autonomy_mode}
+                      </span>
+                    </Link>
+                    <div className="flex items-center gap-2">
+                      <StatusBadge status={j.status} />
+                      {canDelete && (
+                        <button
+                          type="button"
+                          disabled={deletingJobId === j.id}
+                          title="Delete this upgrade run (preserves backups)"
+                          onClick={async () => {
+                            if (
+                              !confirm(
+                                `Delete upgrade run #${j.id.slice(0, 8)}?\n\nPre-upgrade backups/snapshots are preserved.`
+                              )
+                            ) {
+                              return;
+                            }
+                            setDeletingJobId(j.id);
+                            try {
+                              await api.deleteJob(j.id);
+                              await loadTargetJobs(jobsPage);
+                            } catch (err: any) {
+                              setError(err?.message || 'Failed to delete upgrade run');
+                            } finally {
+                              setDeletingJobId(null);
+                            }
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 border border-transparent hover:border-red-200 transition-colors disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <StatusBadge status={j.status} />
+                  <Link
+                    to={`/jobs/${j.id}`}
+                    className="text-xs text-slate-500 mt-1 flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">
+                      {j.selected_cves_json.length === 1 && j.selected_cves_json[0] === '__OBSOLETE_CLEANUP__'
+                        ? 'Scope: Obsolete package cleanup'
+                        : `Targeting ${j.selected_cves_json.length || 'all open'} CVE(s)`}
+                      {j.error_message && <span className="text-red-600 ml-2">· {j.error_message}</span>}
+                    </span>
+                    <span className="shrink-0">{new Date(j.started_at).toLocaleString()}</span>
+                  </Link>
                 </div>
-                <div className="text-xs text-slate-500 mt-1 flex items-center justify-between gap-2">
-                  <span>
-                    {j.selected_cves_json.length === 1 && j.selected_cves_json[0] === '__OBSOLETE_CLEANUP__'
-                      ? 'Scope: Obsolete package cleanup'
-                      : `Targeting ${j.selected_cves_json.length || 'all open'} CVE(s)`}
-                    {j.error_message && <span className="text-red-600 ml-2">· {j.error_message}</span>}
-                  </span>
-                  <span>{new Date(j.started_at).toLocaleString()}</span>
-                </div>
-              </Link>
-            ))
+              );
+            })
+          )}
+
+          {jobsTotal > jobsPageSize && (
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setJobsPage((p) => Math.max(1, p - 1))}
+                disabled={jobsPage <= 1}
+                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 border border-slate-300 flex items-center gap-1 disabled:opacity-40"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" /> Previous
+              </button>
+              <span className="text-xs text-slate-600 px-1.5">
+                Page {jobsPage} of {Math.max(1, Math.ceil(jobsTotal / jobsPageSize))}
+              </span>
+              <button
+                type="button"
+                onClick={() => setJobsPage((p) => Math.min(Math.ceil(jobsTotal / jobsPageSize), p + 1))}
+                disabled={jobsPage >= Math.ceil(jobsTotal / jobsPageSize)}
+                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 border border-slate-300 flex items-center gap-1 disabled:opacity-40"
+              >
+                Next <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           )}
         </div>
       )}

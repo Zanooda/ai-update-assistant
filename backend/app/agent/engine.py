@@ -239,7 +239,11 @@ Operating Rules:
    - Apply a clean, non-destructive targeted fix (patch broken config, resolve dependency conflict, adjust Helm values/API deprecation) and re-verify.
    - If the failure cannot be cleanly resolved, call `ask_user` for guidance (or `restore_backup` if a backup was taken).
 7. After applying updates, ALWAYS call `check_service_health` (and verify new package/image/chart versions) before calling `finish_upgrade`.
-8. MANDATORY CLEANUP: Before calling `finish_upgrade`, you MUST remove any temporary, scratch, downloaded, or diagnostic files you created on the target (e.g. under `/tmp`, temporary `.bak`/`.tmp` files, exported manifests, test scripts). Prefer `rm -f` on the exact temp files you created so the target is left spotless.
+8. MANDATORY POST-UPGRADE CLEANUP: Before calling `finish_upgrade` (and ONLY after updates and `check_service_health` have succeeded):
+   - **Temporary files**: Remove any temporary, scratch, downloaded, or diagnostic files you created on the target (e.g. under `/tmp`, temporary `.bak`/`.tmp` files, exported manifests, test scripts). Prefer `rm -f` on the exact temp files you created so the target is left spotless.
+   - **Superseded Linux packages & old kernels**: Dry-run orphan cleanup first (`apt-get -s autoremove --purge` / `dnf autoremove --assumeno` / `zypper packages --unneeded`). If the removal list only contains safe orphaned dependencies or superseded packages, run the cleanup (`apt-get autoremove --purge -y && apt-get autoclean` / `dnf autoremove -y`) so old garbage does not accumulate. If the dry-run would remove any active service or unexpected package, STOP and call `ask_user` instead of purging blindly.
+     - **Kernel safety**: NEVER remove the currently running kernel (`uname -r`) and NEVER leave the host without a fallback kernel — always keep the currently running kernel plus at least 1 known-good fallback kernel. Only prune older superseded kernels after the host has rebooted into and verified the new kernel (and verify GRUB/initramfs if kernels were touched).
+   - **Superseded Docker images**: On Docker hosts, after updated containers pass health checks, remove the specific old/replaced container image tags/IDs you upgraded away from (`docker image rm <old_image>`) so stale vulnerable images do not accumulate (do NOT run destructive `docker system prune -a --volumes`).
 """
 
 
@@ -271,6 +275,13 @@ class AIUpgradeRunner:
         self.resume_instructions = resume_instructions
         self._notifier = notifier
         self._file_diffs: list[dict[str, str]] = []
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def _spawn_bg(self, coro: Awaitable[Any]) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coro)  # type: ignore[arg-type]
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
 
     async def _notify(self, event_kind: str, payload: dict[str, Any]) -> None:
         if not self._notifier:
@@ -798,7 +809,9 @@ class AIUpgradeRunner:
                 + "Deployment Discovery & Pre-Checks (for Docker hosts: inspect compose files, `.env` files, "
                 "container labels, systemd units, or Portainer/Dockge/Git management BEFORE mutating — never assume raw `docker run`; "
                 "for Kubernetes: inspect Helm release values/manifests first), "
-                "Step-by-Step Upgrade Commands, Post-Upgrade Verification & Temp-File Cleanup, and Rollback Notes. "
+                "Step-by-Step Upgrade Commands, Post-Upgrade Verification & Cleanup (health checks, safe dry-run-first "
+                "autoremove of orphaned/superseded packages & old kernels beyond the running + 1 fallback kernel after "
+                "verified reboot, removal of replaced Docker image tags, and temp-file cleanup), and Rollback Notes. "
                 + backup_note
             )
             user_prompt = (
@@ -1269,14 +1282,18 @@ class AIUpgradeRunner:
         await self._commit_job_fields(db, job, status=status_name, pending_action_json=action_payload)
         await self.hub.emit_event(db, job.id, "approval_request", action_payload)
         await self.hub.emit_event(db, job.id, "status_change", {"status": status_name, "pending_action": action_payload})
-        await self._notify(
-            "approval_needed",
-            {
-                "job_id": job.id,
-                "target_name": target_name or job.target_id[:8],
-                "status": status_name,
-                "action": action_payload,
-            },
+        # Send Telegram/external notifications off the critical path so slow webhook/API
+        # delivery can never delay Web UI plan/command approvals.
+        notify_needed_task = self._spawn_bg(
+            self._notify(
+                "approval_needed",
+                {
+                    "job_id": job.id,
+                    "target_name": target_name or job.target_id[:8],
+                    "status": status_name,
+                    "action": action_payload,
+                },
+            )
         )
 
         try:
@@ -1297,17 +1314,25 @@ class AIUpgradeRunner:
                 "source": decision.source,
             },
         )
-        await self._notify(
-            "approval_resolved",
-            {
-                "job_id": job.id,
-                "target_name": target_name or job.target_id[:8],
-                "kind": action_payload.get("kind"),
-                "approved": decision.approved,
-                "feedback": decision.feedback,
-                "source": decision.source,
-            },
-        )
+
+        async def _notify_resolved_after_needed() -> None:
+            try:
+                await asyncio.wait_for(asyncio.shield(notify_needed_task), timeout=10.0)
+            except Exception:
+                pass
+            await self._notify(
+                "approval_resolved",
+                {
+                    "job_id": job.id,
+                    "target_name": target_name or job.target_id[:8],
+                    "kind": action_payload.get("kind"),
+                    "approved": decision.approved,
+                    "feedback": decision.feedback,
+                    "source": decision.source,
+                },
+            )
+
+        self._spawn_bg(_notify_resolved_after_needed())
         return decision
 
     async def _restore_single_backup(
