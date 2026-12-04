@@ -237,7 +237,7 @@ export function UpgradeJobsPage() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <Link to={`/jobs/${j.id}`} className="flex items-center gap-3 min-w-0 flex-1 group">
-                    <div className="w-9 h-9 shrink-0 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center">
+                    <div className="w-9 h-9 shrink-0 flex items-center justify-center">
                       <Bot className="w-4 h-4 text-blue-600" />
                     </div>
                     <div className="min-w-0">

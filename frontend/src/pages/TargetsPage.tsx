@@ -435,7 +435,7 @@ export function TargetsPage() {
               <li key={t.id} className="rounded-xl bg-surface border border-line shadow-card overflow-hidden">
                 <Link to={`/targets/${t.id}`} className="block p-4 active:bg-slate-50 transition-colors">
                   <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-slate-100 border border-line flex items-center justify-center shrink-0">
+                    <div className="w-6 h-10 flex items-center justify-center shrink-0">
                       <TargetTypeIcon type={t.target_type} className="w-5 h-5" />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -679,7 +679,7 @@ export function TargetsPage() {
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div
                             title={typeLabel(t.target_type)}
-                            className="w-7 h-7 rounded-lg bg-slate-100 border border-line flex items-center justify-center shrink-0"
+                            className="w-5 h-7 flex items-center justify-center shrink-0"
                           >
                             <TargetTypeIcon type={t.target_type} className="w-4 h-4" />
                           </div>

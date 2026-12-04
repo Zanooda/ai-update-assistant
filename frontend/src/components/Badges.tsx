@@ -67,9 +67,9 @@ export function RiskBadge({ risk }: { risk: string }) {
 }
 
 export function TargetTypeIcon({ type, className = 'w-4 h-4' }: { type: string; className?: string }) {
-  if (type === 'docker_host') return <Container className={`${className} text-sky-600`} />;
-  if (type === 'kubernetes') return <Boxes className={`${className} text-blue-600`} />;
-  return <Server className={`${className} text-emerald-600`} />;
+  if (type === 'docker_host') return <Container className={`${className} text-slate-500`} strokeWidth={1.75} />;
+  if (type === 'kubernetes') return <Boxes className={`${className} text-slate-500`} strokeWidth={1.75} />;
+  return <Server className={`${className} text-slate-500`} strokeWidth={1.75} />;
 }
 
 export function JumphostChainPill({ chain, targetLabel }: { chain: JumphostNode[]; targetLabel?: string }) {
