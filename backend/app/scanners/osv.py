@@ -206,6 +206,21 @@ def _ecosystem_matches(aff_ecosystem: str | None, target_ecosystem: str) -> bool
     return False
 
 
+def pro_ecosystem(ecosystem: str) -> str | None:
+    """Return the Ubuntu Pro (ESM) OSV ecosystem for an Ubuntu ecosystem, e.g. Ubuntu:24.04:LTS -> Ubuntu:Pro:24.04:LTS."""
+    if ecosystem.startswith("Ubuntu:") and not ecosystem.startswith("Ubuntu:Pro:"):
+        return "Ubuntu:Pro:" + ecosystem[len("Ubuntu:"):]
+    return None
+
+
+def _has_affected_entry(vuln: dict[str, Any], pkg_name: str, ecosystem: str) -> bool:
+    for aff in vuln.get("affected") or []:
+        pkg = aff.get("package") or {}
+        if pkg.get("name") == pkg_name and _ecosystem_matches(pkg.get("ecosystem"), ecosystem):
+            return True
+    return False
+
+
 def _extract_fixed_version(vuln: dict[str, Any], pkg_name: str, ecosystem: str) -> str | None:
     """Return the fixed version strictly for (pkg_name, ecosystem) without bleeding across OS releases."""
     for aff in vuln.get("affected") or []:
@@ -276,7 +291,14 @@ class OSVScanner:
         db: AsyncSession,
         http_client: httpx.AsyncClient | None = None,
         running_kernel: str | None = None,
+        ubuntu_pro: bool = False,
     ) -> list[NormalizedVulnerability]:
+        """Scan items against OSV.
+
+        With ``ubuntu_pro`` (target has Ubuntu Pro / ESM attached), Ubuntu packages are also checked
+        against the ``Ubuntu:Pro:<release>`` ecosystem: universe packages only have advisories there,
+        and ESM-fixed versions (``~esmN``) are only listed there.
+        """
         running_abi = extract_running_kernel_abi(running_kernel)
         scannable = [
             it
@@ -301,6 +323,13 @@ class OSVScanner:
             query_groups.setdefault(key, []).append(it)
 
         unique_keys = list(query_groups.keys())
+        # Each query is (group key, ecosystem actually queried); Pro queries reuse the group's items.
+        query_plan: list[tuple[tuple[str, str, str], str]] = []
+        for key in unique_keys:
+            query_plan.append((key, key[2]))
+            pro_eco = pro_ecosystem(key[2]) if ubuntu_pro else None
+            if pro_eco:
+                query_plan.append((key, pro_eco))
 
         owns_client = http_client is None
         client = http_client or httpx.AsyncClient(
@@ -308,32 +337,40 @@ class OSVScanner:
             limits=httpx.Limits(max_connections=40, max_keepalive_connections=30),
         )
         try:
-            vuln_ids_per_group: list[tuple[str, SoftwareItem, list[str]]] = []
+            vuln_ids_per_group: list[tuple[str, SoftwareItem, list[str], set[str], set[str]]] = []
             unique_vuln_ids: set[str] = set()
             upgradable_vuln_ids: set[str] = set()
+            base_hits: dict[tuple[str, str, str], list[str]] = {}
+            pro_hits: dict[tuple[str, str, str], list[str]] = {}
 
-            for idx in range(0, len(unique_keys), BATCH_SIZE):
-                chunk_keys = unique_keys[idx : idx + BATCH_SIZE]
+            for idx in range(0, len(query_plan), BATCH_SIZE):
+                chunk = query_plan[idx : idx + BATCH_SIZE]
                 queries = [
-                    {"version": ver, "package": {"name": pkg, "ecosystem": eco}}
-                    for (pkg, ver, eco) in chunk_keys
+                    {"version": key[1], "package": {"name": key[0], "ecosystem": eco}}
+                    for (key, eco) in chunk
                 ]
 
                 resp = await client.post(f"{self.api_url}/querybatch", json={"queries": queries})
                 resp.raise_for_status()
                 results = resp.json().get("results") or []
-                for key, res in zip(chunk_keys, results):
+                for (key, eco), res in zip(chunk, results):
                     vids = [v["id"] for v in (res.get("vulns") or []) if v.get("id")]
-                    if not vids:
-                        continue
-                    unique_vuln_ids.update(vids)
-                    group_items = query_groups[key]
-                    # Pick one representative SoftwareItem per source package (prefer an upgradable binary)
-                    rep = next((x for x in group_items if x.available_version), group_items[0])
-                    pkg_display = key[0] if len(group_items) > 1 else rep.name
-                    vuln_ids_per_group.append((pkg_display, rep, vids))
-                    if rep.available_version:
-                        upgradable_vuln_ids.update(vids)
+                    (base_hits if eco == key[2] else pro_hits).setdefault(key, []).extend(vids)
+
+            for key in unique_keys:
+                base_vids = base_hits.get(key, [])
+                pro_vids = pro_hits.get(key, [])
+                vids = list(dict.fromkeys(base_vids + pro_vids))
+                if not vids:
+                    continue
+                unique_vuln_ids.update(vids)
+                group_items = query_groups[key]
+                # Pick one representative SoftwareItem per source package (prefer an upgradable binary)
+                rep = next((x for x in group_items if x.available_version), group_items[0])
+                pkg_display = key[0] if len(group_items) > 1 else rep.name
+                vuln_ids_per_group.append((pkg_display, rep, vids, set(base_vids), set(pro_vids)))
+                if rep.available_version:
+                    upgradable_vuln_ids.update(vids)
 
             if not unique_vuln_ids:
                 return []
@@ -341,9 +378,21 @@ class OSVScanner:
             advisories = await self._fetch_advisories(unique_vuln_ids, upgradable_vuln_ids, db, client)
 
             findings: list[NormalizedVulnerability] = []
-            for pkg_display, it, vids in vuln_ids_per_group:
+            for pkg_display, it, vids, base_set, pro_set in vuln_ids_per_group:
+                pro_eco = pro_ecosystem(it.ecosystem) if ubuntu_pro else None
+                src_pkg = (it.metadata_json or {}).get("source_package") or it.name
                 for vid in vids:
                     vuln = advisories.get(vid)
+                    if (
+                        vuln
+                        and pro_eco
+                        and vid in base_set
+                        and vid not in pro_set
+                        and _has_affected_entry(vuln, src_pkg, pro_eco)
+                    ):
+                        # Ubuntu Pro lists this advisory for the package but not for the installed
+                        # version, i.e. the installed ESM build already contains the fix.
+                        continue
                     if vuln:
                         cve_id, aliases = _pick_primary_cve(vuln)
                         severity, score = _extract_severity_and_score(vuln)
@@ -371,7 +420,11 @@ class OSVScanner:
                             ]
                         pkg_name = (it.metadata_json or {}).get("source_package") or it.name
                         query_ver = (it.metadata_json or {}).get("source_version") or it.version
-                        fixed = _extract_fixed_version(vuln, pkg_name, it.ecosystem) or it.available_version
+                        # Only a version an advisory names as fixed counts; a pending apt upgrade of the
+                        # package does not mean it fixes this CVE.
+                        fixed = _extract_fixed_version(vuln, pkg_name, it.ecosystem) or (
+                            _extract_fixed_version(vuln, pkg_name, pro_eco) if pro_eco else None
+                        )
                         refs = [
                             r.get("url", "")
                             for r in (vuln.get("references") or [])
@@ -405,7 +458,7 @@ class OSVScanner:
                                 ecosystem=it.ecosystem,
                                 severity="UNKNOWN",
                                 cvss_score=None,
-                                fixed_version=it.available_version,
+                                fixed_version=None,
                                 summary=f"Reported by OSV ({vid}); re-scan to enrich remaining cached advisory details.",
                                 aliases=aliases,
                                 references=[f"https://osv.dev/vulnerability/{vid}"],
