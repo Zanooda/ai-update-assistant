@@ -38,7 +38,7 @@ export function MarkdownRenderer({ content, className = '' }: { content: string;
             </div>
           ),
           thead: ({ children }) => <thead className="bg-slate-50 text-slate-700 border-b border-slate-200">{children}</thead>,
-          tbody: ({ children }) => <tbody className="divide-y divide-slate-200 bg-white">{children}</tbody>,
+          tbody: ({ children }) => <tbody className="divide-y divide-slate-200 bg-surface">{children}</tbody>,
           th: ({ children }) => <th className="px-3 py-1.5 font-semibold text-slate-800">{children}</th>,
           td: ({ children }) => <td className="px-3 py-1.5 text-slate-700 align-top">{children}</td>,
           pre: ({ children }) => (

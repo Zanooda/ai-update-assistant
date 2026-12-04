@@ -1,4 +1,5 @@
 import type {
+  TrendPoint,
   AppSettings,
   AutonomyMode,
   BackupRecord,
@@ -88,6 +89,7 @@ export const api = {
 
   // Dashboard
   dashboard: () => request<DashboardSummary>('/api/dashboard'),
+  dashboardTrend: (days = 30) => request<TrendPoint[]>(`/api/dashboard/trend?days=${days}`),
 
   // Credentials
   listCredentials: (kind?: string) =>

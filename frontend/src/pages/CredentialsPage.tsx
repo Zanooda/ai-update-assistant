@@ -203,13 +203,13 @@ export function CredentialsPage() {
   };
 
   const inputCls =
-    'w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600';
+    'w-full px-3 py-2 rounded-lg bg-surface border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600';
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Encrypted Credentials Vault</h1>
+          <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">Encrypted Credentials Vault</h1>
           <p className="text-sm text-slate-500 mt-0.5">
             AES-256-GCM encrypted SSH keys, multi-hop SSH jumphosts, kubeconfigs, and hypervisor tokens.
           </p>
@@ -229,14 +229,14 @@ export function CredentialsPage() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {creds.length === 0 ? (
-          <div className="col-span-full p-10 rounded-xl bg-white border border-slate-200 text-center text-sm text-slate-500">
+          <div className="col-span-full p-10 rounded-xl bg-surface border border-slate-200 text-center text-sm text-slate-500">
             No credentials stored yet. Add an SSH bastion/jumphost, host credential, kubeconfig, or hypervisor API token.
           </div>
         ) : (
           creds.map((c) => {
             const tr = testResults[c.id];
             return (
-              <div key={c.id} className="p-5 rounded-xl bg-white border border-slate-200 shadow-xs flex flex-col justify-between gap-4">
+              <div key={c.id} className="p-5 rounded-xl bg-surface border border-slate-200 shadow-card flex flex-col justify-between gap-4">
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5">
@@ -252,7 +252,7 @@ export function CredentialsPage() {
                       <button
                         onClick={() => handleTest(c.id)}
                         disabled={testingId === c.id}
-                        className="px-2.5 py-1.5 rounded-md bg-white hover:bg-slate-100 text-xs text-slate-700 flex items-center gap-1.5 border border-slate-300"
+                        className="px-2.5 py-1.5 rounded-md bg-surface hover:bg-slate-100 text-xs text-slate-700 flex items-center gap-1.5 border border-slate-300"
                       >
                         <Wifi className="w-3.5 h-3.5" />
                         {testingId === c.id ? 'Testing...' : 'Test'}
@@ -335,8 +335,8 @@ export function CredentialsPage() {
 
       {/* Add / Edit Credential Modal */}
       {showModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 lg:bg-slate-900/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
-          <div className="w-full max-w-xl bg-white border border-slate-200 rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
+        <div className="fixed inset-0 z-50 bg-black/50 lg:bg-black/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
+          <div className="w-full max-w-xl bg-surface border border-slate-200 rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1">
               {editingCred ? `Edit Credential — ${editingCred.name}` : 'Add Encrypted Credential'}
             </h2>
@@ -418,7 +418,7 @@ export function CredentialsPage() {
                       value={privateKey}
                       onChange={(e) => setPrivateKey(e.target.value)}
                       placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+                      className="w-full px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs font-mono text-slate-900"
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
@@ -448,7 +448,7 @@ export function CredentialsPage() {
                       value={kubeconfigYaml}
                       onChange={(e) => setKubeconfigYaml(e.target.value)}
                       placeholder="apiVersion: v1&#10;kind: Config..."
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+                      className="w-full px-3 py-2 rounded-lg bg-surface border border-slate-300 text-xs font-mono text-slate-900"
                     />
                   </div>
                 </div>
@@ -507,7 +507,7 @@ export function CredentialsPage() {
                 <button
                   type="button"
                   onClick={() => setShowModal(false)}
-                  className="px-4 py-2 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300"
+                  className="px-4 py-2 rounded-lg bg-surface hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300"
                 >
                   Cancel
                 </button>

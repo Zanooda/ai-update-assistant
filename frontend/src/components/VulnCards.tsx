@@ -28,7 +28,7 @@ export function MobileSortBar({
           const [k, d] = e.target.value.split(':');
           onChange((k || null) as VulnSortKey | null, (d as SortDir) || 'asc');
         }}
-        className="ml-auto min-w-0 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900"
+        className="ml-auto min-w-0 px-3 py-2 rounded-lg bg-surface border border-slate-300 text-slate-900"
       >
         <option value="">Default order</option>
         {options.flatMap((o) => [
@@ -77,7 +77,7 @@ export function VulnCard({
   const href = v.references_json[0] || `https://osv.dev/vulnerability/${v.cve_id}`;
   const extra = (v.k8s_workloads?.length || 0) - 1;
   return (
-    <li className={`p-3.5 text-xs transition-colors ${selected ? 'bg-blue-50/60' : 'bg-white'}`}>
+    <li className={`p-3.5 text-xs transition-colors ${selected ? 'bg-blue-50/60' : 'bg-surface'}`}>
       <div className="flex items-start gap-3">
         {onToggle && (
           <label className="-m-2 p-2 shrink-0 cursor-pointer">

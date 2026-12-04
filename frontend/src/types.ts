@@ -280,3 +280,12 @@ export interface DashboardSummary {
   recent_jobs: UpgradeJob[];
   recent_scans: ScanRun[];
 }
+
+export interface TrendPoint {
+  date: string;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  targets: number;
+}

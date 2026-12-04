@@ -32,10 +32,10 @@ export function AuthPage({ needsSetup, onAuthenticated }: AuthPageProps) {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 shadow-sm">
+    <div className="min-h-dvh bg-ink flex items-center justify-center p-4 bg-[radial-gradient(60rem_40rem_at_20%_-10%,rgb(57_135_229/0.28),transparent),radial-gradient(40rem_30rem_at_110%_110%,rgb(57_135_229/0.14),transparent)]">
+      <div className="animate-rise w-full max-w-md bg-surface border border-slate-200 rounded-2xl p-8 shadow-pop">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-11 h-11 rounded-xl bg-slate-900 flex items-center justify-center">
+          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#3987e5] to-[#1c5cab] shadow-[0_6px_18px_-6px_rgb(57_135_229/0.8)] flex items-center justify-center">
             <Activity className="w-6 h-6 text-white" />
           </div>
           <div>
@@ -64,7 +64,7 @@ export function AuthPage({ needsSetup, onAuthenticated }: AuthPageProps) {
               onChange={(e) => setUsername(e.target.value)}
               required
               minLength={3}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-surface border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
             />
           </div>
           <div>
@@ -76,7 +76,7 @@ export function AuthPage({ needsSetup, onAuthenticated }: AuthPageProps) {
               required
               minLength={needsSetup ? 8 : 1}
               placeholder={needsSetup ? 'At least 8 characters' : '••••••••'}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-surface border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
             />
           </div>
 
