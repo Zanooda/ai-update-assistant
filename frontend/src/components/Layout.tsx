@@ -215,7 +215,7 @@ export function Layout({ user, onLogout }: LayoutProps) {
       <main className="flex-1 min-w-0">
         <div
           key={location.pathname}
-          className="animate-rise w-full max-w-[1680px] mx-auto px-[max(1rem,env(safe-area-inset-left))] py-4 sm:px-6 lg:px-8 lg:py-7 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-6 lg:pb-8"
+          className="animate-[ua-fade_160ms_ease-out_backwards] w-full max-w-[1680px] mx-auto px-[max(1rem,env(safe-area-inset-left))] py-4 sm:px-6 lg:px-8 lg:py-7 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-6 lg:pb-8"
         >
           <Outlet />
         </div>

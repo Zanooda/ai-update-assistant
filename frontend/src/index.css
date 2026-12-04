@@ -401,7 +401,7 @@
   }
 }
 @utility animate-rise {
-  animation: ua-rise 220ms var(--ease-out-soft) both;
+  animation: ua-rise 220ms var(--ease-out-soft) backwards;
 }
 @media (prefers-reduced-motion: reduce) {
   *,
