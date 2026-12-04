@@ -408,7 +408,7 @@ export function SettingsPage() {
             </label>
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={tgNotifyCves} onChange={(e) => setTgNotifyCves(e.target.checked)} />
-              Notify on Urgent Fixable / KEV CVEs during Sweeps
+              Notify on new fixable CRITICAL CVEs during Sweeps
             </label>
           </div>
 

@@ -831,8 +831,12 @@ export function TargetDetailPage() {
                   </div>
                   <StatusBadge status={j.status} />
                 </div>
-                <div className="text-xs text-slate-500 mt-1">
-                  {j.summary || j.error_message || `Targeting ${j.selected_cves_json.length || 'open'} CVE(s)`}
+                <div className="text-xs text-slate-500 mt-1 flex items-center justify-between gap-2">
+                  <span>
+                    Targeting {j.selected_cves_json.length || 'all open'} CVE(s)
+                    {j.error_message && <span className="text-red-600 ml-2">· {j.error_message}</span>}
+                  </span>
+                  <span>{new Date(j.started_at).toLocaleString()}</span>
                 </div>
               </Link>
             ))

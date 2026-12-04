@@ -12,19 +12,28 @@ import httpx
 from app.connectors.base import DiscoveredSoftware
 
 _SEMVER_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?(.*)$")
+_WWW_AUTH_PARAM_RE = re.compile(r'(\w+)="([^"]*)"')
+
+
+def _strip_digest(tag: str) -> str:
+    return tag.split("@", 1)[0].strip()
 
 
 def parse_semver_tag(tag: str) -> tuple[tuple[int, int, int], str, bool] | None:
     """Parse a tag like '1.25.3-alpine' -> ((1, 25, 3), '-alpine', has_v_prefix)."""
-    m = _SEMVER_TAG_RE.match(tag.strip())
+    clean = _strip_digest(tag)
+    m = _SEMVER_TAG_RE.match(clean)
     if not m:
         return None
     major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
     suffix = m.group(4) or ""
     # Skip sha/date-like huge numbers or rc/alpha/beta prereleases when picking upgrade targets
-    if major > 2000 or any(pre in suffix.lower() for pre in ("alpha", "beta", "rc", "dev", "nightly", "snapshot")):
+    if major > 2000 or any(
+        pre in suffix.lower()
+        for pre in ("alpha", "beta", "rc", "dev", "nightly", "snapshot", "debug", "test", "arm64", "amd64", "ppc64", "s390x")
+    ):
         return None
-    return ((major, minor, patch), suffix, tag.startswith("v"))
+    return ((major, minor, patch), suffix, clean.startswith("v"))
 
 
 def find_newer_semver_tag(current_tag: str, available_tags: list[str]) -> str | None:
@@ -51,40 +60,69 @@ def find_newer_semver_tag(current_tag: str, available_tags: list[str]) -> str | 
 
 def _split_image_repo(image_name: str) -> tuple[str, str]:
     """Return (registry_host, repository_path) for a Docker image name without tag."""
-    parts = image_name.split("/")
+    parts = image_name.strip().split("/")
     if len(parts) == 1:
         return "registry-1.docker.io", f"library/{parts[0]}"
     if "." in parts[0] or ":" in parts[0] or parts[0] == "localhost":
-        return parts[0], "/".join(parts[1:])
+        reg = parts[0]
+        repo = "/".join(parts[1:])
+        if reg in ("docker.io", "registry-1.docker.io", "index.docker.io") and "/" not in repo:
+            repo = f"library/{repo}"
+        return reg, repo
     return "registry-1.docker.io", image_name
 
 
-async def _fetch_tags_for_image(client: httpx.AsyncClient, image_name: str) -> list[str]:
+async def _fetch_oci_v2_tags(client: httpx.AsyncClient, registry: str, repo: str) -> list[str]:
+    """Generic OCI Distribution v2 tag listing with automatic WWW-Authenticate Bearer token flow."""
+    url = f"https://{registry}/v2/{repo}/tags/list"
+    r = await client.get(url, params={"n": 150})
+    if r.status_code == 401:
+        www_auth = r.headers.get("www-authenticate") or ""
+        if www_auth.lower().startswith("bearer "):
+            params = dict(_WWW_AUTH_PARAM_RE.findall(www_auth))
+            realm = params.get("realm")
+            if realm:
+                tok_params: dict[str, str] = {}
+                if params.get("service"):
+                    tok_params["service"] = params["service"]
+                if params.get("scope"):
+                    tok_params["scope"] = params["scope"]
+                tok_r = await client.get(realm, params=tok_params)
+                if tok_r.status_code == 200:
+                    tdata = tok_r.json()
+                    tok = tdata.get("token") or tdata.get("access_token")
+                    if tok:
+                        r = await client.get(
+                            url,
+                            headers={"Authorization": f"Bearer {tok}"},
+                            params={"n": 150},
+                        )
+    if r.status_code == 200:
+        return [str(t) for t in (r.json().get("tags") or []) if t]
+    return []
+
+
+async def fetch_tags_for_image(client: httpx.AsyncClient, image_name: str) -> list[str]:
+    """Fetch available tags for a container image repo across Docker Hub, Quay, GHCR, k8s.io, and OCI v2."""
     registry, repo = _split_image_repo(image_name)
     try:
         if registry in ("registry-1.docker.io", "docker.io", "index.docker.io"):
             r = await client.get(
                 f"https://hub.docker.com/v2/repositories/{repo}/tags",
-                params={"page_size": 50, "ordering": "last_updated"},
+                params={"page_size": 100, "ordering": "last_updated"},
             )
             if r.status_code == 200:
                 return [str(x["name"]) for x in (r.json().get("results") or []) if x.get("name")]
         elif registry == "quay.io":
-            r = await client.get(f"https://quay.io/api/v1/repository/{repo}/tag/", params={"limit": 50, "onlyActiveTags": "true"})
+            r = await client.get(
+                f"https://quay.io/api/v1/repository/{repo}/tag/",
+                params={"limit": 100, "onlyActiveTags": "true"},
+            )
             if r.status_code == 200:
                 return [str(x["name"]) for x in (r.json().get("tags") or []) if x.get("name")]
-        elif registry == "ghcr.io":
-            tok_r = await client.get(f"https://ghcr.io/token?scope=repository:{repo}:pull")
-            if tok_r.status_code == 200:
-                tok = tok_r.json().get("token")
-                if tok:
-                    tr = await client.get(
-                        f"https://ghcr.io/v2/{repo}/tags/list",
-                        headers={"Authorization": f"Bearer {tok}"},
-                        params={"n": 100},
-                    )
-                    if tr.status_code == 200:
-                        return [str(t) for t in (tr.json().get("tags") or [])]
+        else:
+            # Handles ghcr.io, registry.k8s.io, gcr.io, lscr.io, mcr.microsoft.com, Oracle, Harbor, etc.
+            return await _fetch_oci_v2_tags(client, registry, repo)
     except Exception:
         pass
     return []
@@ -93,7 +131,7 @@ async def _fetch_tags_for_image(client: httpx.AsyncClient, image_name: str) -> l
 async def enrich_container_image_updates(
     items: list[DiscoveredSoftware],
     *,
-    max_images: int = 15,
+    max_images: int = 80,
     http_client: httpx.AsyncClient | None = None,
 ) -> None:
     """Populate `available_version` for semver-tagged container images (best-effort)."""
@@ -107,13 +145,13 @@ async def enrich_container_image_updates(
         return
 
     owns = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=4.0)
+    client = http_client or httpx.AsyncClient(timeout=5.0, follow_redirects=True)
     try:
-        sem = asyncio.Semaphore(5)
+        sem = asyncio.Semaphore(10)
 
         async def _get(repo_name: str) -> tuple[str, list[str]]:
             async with sem:
-                return repo_name, await _fetch_tags_for_image(client, repo_name)
+                return repo_name, await fetch_tags_for_image(client, repo_name)
 
         results = await asyncio.gather(*(_get(r) for r in unique_repos))
         tags_by_repo = dict(results)

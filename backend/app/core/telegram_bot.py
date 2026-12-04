@@ -749,8 +749,8 @@ class TelegramBotService:
 
         kev_cnt = sum(1 for item in urgent_cves if item.get("is_kev"))
         header_lines = [
-            "🛡 <b>New Fixable CVEs Found</b>",
-            f"<b>{len(urgent_cves)}</b> new urgent fixable CVE(s)"
+            "🔴 <b>New Fixable CRITICAL CVEs Found</b>",
+            f"<b>{len(urgent_cves)}</b> new fixable CRITICAL CVE(s)"
             + (f" (🚨 <b>{kev_cnt} KEV</b>)" if kev_cnt else "")
             + f" across <b>{len(by_target)}</b> system(s):",
             "",
@@ -925,7 +925,7 @@ class TelegramBotService:
         if cb_data == "ack_cves":
             return (
                 "Acknowledged",
-                "✅ <b>CVE Alert Acknowledged</b>\n<i>You will only be alerted again when new fixable urgent CVEs appear.</i>",
+                "✅ <b>CVE Alert Acknowledged</b>\n<i>You will only be alerted again when new fixable CRITICAL CVEs appear.</i>",
                 {"inline_keyboard": [[{"text": "📊 Fleet Status", "callback_data": "nav:status"}]]},
             )
 
@@ -959,7 +959,7 @@ class TelegramBotService:
                 await db.commit()
             return (
                 "CVE alerts re-enabled",
-                "🔔 <b>CVE Sweep Alerts Enabled</b>\n<i>You will be notified only when new fixable urgent CVEs are discovered.</i>",
+                "🔔 <b>CVE Sweep Alerts Enabled</b>\n<i>You will be notified only when new fixable CRITICAL CVEs are discovered.</i>",
                 {"inline_keyboard": [[{"text": "📊 Fleet Status", "callback_data": "nav:status"}]]},
             )
 

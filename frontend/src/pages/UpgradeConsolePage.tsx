@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api, createJobWebSocket } from '../api/client';
 import { RiskBadge, StatusBadge } from '../components/Badges';
+import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import type { BackupRecord, UpgradeEvent, UpgradeJob } from '../types';
 
 const PHASES = ['planning', 'backing_up', 'upgrading', 'verifying', 'completed'];
@@ -238,6 +239,33 @@ export function UpgradeConsolePage() {
         </form>
       )}
 
+      {/* Rendered Markdown Outcome Card when Job is Finished */}
+      {isTerminal && (job.summary || job.error_message) && (
+        <div
+          className={`p-5 rounded-xl border shadow-xs space-y-2.5 ${
+            job.status === 'completed'
+              ? 'bg-white border-emerald-300'
+              : job.status === 'failed'
+                ? 'bg-red-50/40 border-red-300'
+                : 'bg-white border-slate-300'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Check className={`w-4 h-4 ${job.status === 'completed' ? 'text-emerald-600' : 'text-slate-600'}`} />
+              Upgrade Outcome
+            </div>
+            <StatusBadge status={job.status} />
+          </div>
+          {job.error_message && (
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 font-mono whitespace-pre-wrap">
+              {job.error_message}
+            </div>
+          )}
+          {job.summary && <MarkdownRenderer content={job.summary} />}
+        </div>
+      )}
+
       {/* Before / After Diff Summary Card */}
       {job.diff_summary_json &&
         ((job.diff_summary_json.upgraded_packages || []).length > 0 ||
@@ -279,7 +307,9 @@ export function UpgradeConsolePage() {
             </div>
             {pending.risk && <RiskBadge risk={pending.risk} />}
           </div>
-          {pending.description && <p className="text-xs text-amber-900">{pending.description}</p>}
+          {pending.description && (
+            <MarkdownRenderer content={String(pending.description)} className="text-amber-950" />
+          )}
           {pending.reason && <p className="text-xs text-slate-700">AI Rationale: {pending.reason}</p>}
 
           {pending.kind === 'command_approval' && (
@@ -391,7 +421,7 @@ export function UpgradeConsolePage() {
                 return (
                   <div key={ev.id} className="p-4 rounded-xl bg-blue-50/70 border border-blue-200">
                     <div className="font-semibold text-blue-900 mb-2">AI Upgrade Plan</div>
-                    <pre className="whitespace-pre-wrap font-sans text-slate-800 leading-relaxed">{p.plan_markdown}</pre>
+                    <MarkdownRenderer content={String(p.plan_markdown || '')} />
                   </div>
                 );
               }
@@ -459,7 +489,9 @@ export function UpgradeConsolePage() {
                 return (
                   <div key={ev.id} className="p-3.5 rounded-xl bg-white border border-slate-200 flex gap-2.5">
                     <Bot className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                    <div className="whitespace-pre-wrap text-slate-800 leading-relaxed">{p.content}</div>
+                    <div className="min-w-0 flex-1">
+                      <MarkdownRenderer content={String(p.content || '')} />
+                    </div>
                   </div>
                 );
               }
@@ -475,6 +507,17 @@ export function UpgradeConsolePage() {
                 return (
                   <div key={ev.id} className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700">
                     {p.message}
+                  </div>
+                );
+              }
+              if (
+                ev.event_type === 'status_change' &&
+                ['completed', 'failed', 'cancelled', 'rolled_back'].includes(String(p.status || ''))
+              ) {
+                return (
+                  <div key={ev.id} className="text-[11px] text-slate-500 flex items-center gap-2">
+                    <span className="uppercase font-mono">status_change</span>
+                    <span>Job finished ({p.status}) — see Upgrade Outcome above.</span>
                   </div>
                 );
               }

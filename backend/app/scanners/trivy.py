@@ -11,15 +11,18 @@ import shutil
 import tempfile
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.connectors.registry_updates import fetch_tags_for_image, find_newer_semver_tag, parse_semver_tag
 from app.models.models import SoftwareItem, VulnCache
 from app.scanners.base import NormalizedVulnerability, normalize_severity, upsert_vuln_cache
 
 logger = logging.getLogger(__name__)
 TRIVY_CACHE_TTL = timedelta(hours=12)
 TRIVY_SKIP_CACHE_TTL = timedelta(hours=1)
+REGISTRY_TAG_CACHE_TTL = timedelta(hours=6)
 
 
 async def detect_trivy(trivy_bin: str = "trivy") -> tuple[bool, str | None]:
@@ -46,8 +49,15 @@ def parse_trivy_json(
     *,
     software_item_id: str | None = None,
     image_ref: str = "",
+    installed_image_tag: str | None = None,
+    available_image_tag: str | None = None,
 ) -> list[NormalizedVulnerability]:
-    """Parse Trivy `--format json` output into NormalizedVulnerability entries."""
+    """Parse Trivy `--format json` output into NormalizedVulnerability entries.
+
+    When `installed_image_tag` is provided (container image scans), `fixed_version` reflects
+    whether a newer upstream container image tag (or Helm chart version) is actually available
+    to upgrade to — NOT whether the container's inner base OS package has an apt/apk patch.
+    """
     if not raw_json.strip():
         return []
     try:
@@ -73,25 +83,44 @@ def parse_trivy_json(
 
             severity = normalize_severity(vuln.get("Severity"), cvss_score)
             pkg_name = str(vuln.get("PkgName") or image_ref or "unknown")
-            installed = str(vuln.get("InstalledVersion") or "")
-            fixed = vuln.get("FixedVersion") or None
+            inner_installed = str(vuln.get("InstalledVersion") or "")
+            inner_fixed = str(vuln.get("FixedVersion")) if vuln.get("FixedVersion") else None
             refs = [str(r) for r in (vuln.get("References") or [])][:6]
-            title = str(vuln.get("Title") or vuln.get("Description") or "")[:600]
+            title = str(vuln.get("Title") or vuln.get("Description") or "")[:500]
             if image_ref and image_ref not in pkg_name:
                 display_pkg = f"{image_ref} ({pkg_name})"
             else:
                 display_pkg = pkg_name
 
+            if installed_image_tag is not None:
+                # Image-level fixability: only mark fixable if an upstream image/chart upgrade exists
+                # AND the vulnerability actually has an upstream fix.
+                installed_out = installed_image_tag
+                if available_image_tag and inner_fixed:
+                    fixed_out: str | None = available_image_tag
+                    detail_prefix = f"[{pkg_name} {inner_installed} → {inner_fixed}; image update {installed_image_tag} → {available_image_tag}] "
+                else:
+                    fixed_out = None
+                    if inner_fixed:
+                        detail_prefix = f"[{pkg_name} {inner_installed} (fixed in base pkg {inner_fixed}, no newer image tag available)] "
+                    else:
+                        detail_prefix = f"[{pkg_name} {inner_installed} (no upstream fix)] "
+                summary_out = (detail_prefix + title)[:600]
+            else:
+                installed_out = inner_installed
+                fixed_out = inner_fixed
+                summary_out = title
+
             findings.append(
                 NormalizedVulnerability(
                     cve_id=cve_id,
                     package_name=display_pkg,
-                    installed_version=installed,
+                    installed_version=installed_out,
                     ecosystem=str(target_type),
                     severity=severity,
                     cvss_score=cvss_score,
-                    fixed_version=str(fixed) if fixed else None,
-                    summary=title,
+                    fixed_version=fixed_out,
+                    summary=summary_out,
                     aliases=[],
                     references=refs,
                     source_engine="trivy",
@@ -141,6 +170,10 @@ class TrivyScanner:
         cutoff = now - cache_ttl
         skip_cutoff = now - TRIVY_SKIP_CACHE_TTL
 
+        # Resolve upstream image/chart upgrade targets so container CVEs are only marked "fixable"
+        # when a newer container image version (or Helm chart update) is actually available!
+        upgrade_targets = await self._resolve_image_upgrade_targets(items, selected, db=db)
+
         # Check VulnCache for previously scanned (or recently auth-skipped) container images
         cached_raw: dict[str, str] = {}
         cached_skipped: set[str] = set()
@@ -168,7 +201,13 @@ class TrivyScanner:
             if ck in cached_raw:
                 cached_hits += 1
                 all_findings.extend(
-                    parse_trivy_json(cached_raw[ck], software_item_id=item.id, image_ref=ref)
+                    parse_trivy_json(
+                        cached_raw[ck],
+                        software_item_id=item.id,
+                        image_ref=ref,
+                        installed_image_tag=item.version or "latest",
+                        available_image_tag=upgrade_targets.get(ref),
+                    )
                 )
             elif ck in cached_skipped:
                 cached_hits += 1
@@ -251,7 +290,13 @@ class TrivyScanner:
                         async with db_lock:
                             pending_cache[f"trivy:image:{image_ref}"] = {"raw_json": compact}
                         await _flush_cache(force=False)
-                        return parse_trivy_json(out, software_item_id=item.id, image_ref=image_ref)
+                        return parse_trivy_json(
+                            out,
+                            software_item_id=item.id,
+                            image_ref=image_ref,
+                            installed_image_tag=item.version or "latest",
+                            available_image_tag=upgrade_targets.get(image_ref),
+                        )
                     failed_count += 1
                     err_low = err.lower()
                     err_short = (err.strip().splitlines()[-1] if err.strip() else f"exit={rc}")[:180]
@@ -282,3 +327,101 @@ class TrivyScanner:
             len(all_findings),
         )
         return all_findings
+
+    async def _resolve_image_upgrade_targets(
+        self,
+        all_items: list[SoftwareItem],
+        selected: list[tuple[str, SoftwareItem]],
+        *,
+        db: AsyncSession | None = None,
+    ) -> dict[str, str]:
+        """Return `{image_ref: available_tag_or_chart}` for images that actually have a newer upstream release."""
+        # Map Helm releases with available chart updates (by (namespace, release) and release name)
+        helm_updates: dict[tuple[str, str], str] = {}
+        helm_updates_by_name: dict[str, str] = {}
+        for it in all_items:
+            if it.ecosystem == "HelmChart" and it.available_version:
+                meta = it.metadata_json or {}
+                ns = str(meta.get("namespace") or "")
+                rel = str(meta.get("release_name") or "")
+                if rel:
+                    helm_updates[(ns, rel)] = it.available_version
+                    helm_updates_by_name[rel] = it.available_version
+
+        resolved: dict[str, str] = {}
+        needs_lookup: list[tuple[str, SoftwareItem]] = []
+        for ref, item in selected:
+            if item.available_version:
+                resolved[ref] = item.available_version
+            elif item.version and parse_semver_tag(item.version) is not None:
+                needs_lookup.append((ref, item))
+
+        # Look up registry tags (6h-cached in VulnCache) for any semver images missing available_version
+        if needs_lookup:
+            now = datetime.now(timezone.utc)
+            tag_cutoff = now - REGISTRY_TAG_CACHE_TTL
+            unique_repos = list(dict.fromkeys(it.name for _, it in needs_lookup))
+            tags_by_repo: dict[str, list[str]] = {}
+            missing_repos: list[str] = []
+
+            if db is not None:
+                keys = [f"registry:tags:{repo}" for repo in unique_repos]
+                cached_map: dict[str, VulnCache] = {}
+                for i in range(0, len(keys), 400):
+                    res = await db.execute(select(VulnCache).where(VulnCache.cache_key.in_(keys[i : i + 400])))
+                    for row in res.scalars().all():
+                        cached_map[row.cache_key] = row
+                for repo in unique_repos:
+                    row = cached_map.get(f"registry:tags:{repo}")
+                    if row:
+                        fetched = row.fetched_at
+                        if fetched.tzinfo is None:
+                            fetched = fetched.replace(tzinfo=timezone.utc)
+                        if fetched >= tag_cutoff and isinstance(row.payload_json, dict):
+                            tags_by_repo[repo] = list(row.payload_json.get("tags") or [])
+                            continue
+                    missing_repos.append(repo)
+            else:
+                missing_repos = unique_repos
+
+            if missing_repos:
+                sem = asyncio.Semaphore(10)
+                to_cache: dict[str, dict[str, Any]] = {}
+                async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+
+                    async def _fetch_repo(repo_name: str) -> tuple[str, list[str]]:
+                        async with sem:
+                            return repo_name, await fetch_tags_for_image(client, repo_name)
+
+                    fetched_pairs = await asyncio.gather(*(_fetch_repo(r) for r in missing_repos))
+                for repo_name, tags in fetched_pairs:
+                    tags_by_repo[repo_name] = tags
+                    to_cache[f"registry:tags:{repo_name}"] = {"tags": tags[:200]}
+                if db is not None and to_cache:
+                    await upsert_vuln_cache(db, to_cache, now)
+                    await db.commit()
+
+            updated_items = False
+            for ref, item in needs_lookup:
+                tags = tags_by_repo.get(item.name) or []
+                newer = find_newer_semver_tag(item.version, tags) if tags else None
+                if newer:
+                    resolved[ref] = newer
+                    if not item.available_version:
+                        item.available_version = newer
+                        updated_items = True
+            if db is not None and updated_items:
+                await db.commit()
+
+        # Fallback to managing Helm chart update if the image itself has no newer semver tag
+        for ref, item in selected:
+            if ref in resolved:
+                continue
+            meta = item.metadata_json or {}
+            rel = str(meta.get("helm_release") or "")
+            ns = str(meta.get("namespace") or "")
+            chart_ver = helm_updates.get((ns, rel)) or helm_updates_by_name.get(rel)
+            if chart_ver:
+                resolved[ref] = f"chart {chart_ver}"
+
+        return resolved

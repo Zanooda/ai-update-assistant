@@ -224,3 +224,58 @@ def test_inactive_fallback_kernel_packages_skipped_after_reboot():
     # Before reboot (still running 6.8.0-151): 6.8.0-151 IS still scanned so CVEs remain open until reboot
     assert is_inactive_kernel_package(old_img, "6.8.0-151") is False
     assert is_inactive_kernel_package(cur_img, "6.8.0-151") is True
+
+
+def test_trivy_container_fixable_requires_newer_image_version():
+    from app.connectors.registry_updates import _split_image_repo
+    from app.scanners.trivy import parse_trivy_json
+
+    assert _split_image_repo("docker.io/postgres") == ("docker.io", "library/postgres")
+    assert _split_image_repo("registry.k8s.io/ingress-nginx/controller") == (
+        "registry.k8s.io",
+        "ingress-nginx/controller",
+    )
+
+    trivy_raw = json.dumps(
+        {
+            "Results": [
+                {
+                    "Type": "alpine",
+                    "Vulnerabilities": [
+                        {
+                            "VulnerabilityID": "CVE-2026-11111",
+                            "PkgName": "openssl",
+                            "InstalledVersion": "3.5.0-r0",
+                            "FixedVersion": "3.5.0-r1",
+                            "Severity": "HIGH",
+                            "Title": "OpenSSL vuln",
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+
+    # No newer upstream image tag -> NOT fixable (even though inner alpine pkg has a fix)
+    no_img_update = parse_trivy_json(
+        trivy_raw,
+        image_ref="nginx:1.29-alpine",
+        installed_image_tag="1.29-alpine",
+        available_image_tag=None,
+    )
+    assert len(no_img_update) == 1
+    assert no_img_update[0].installed_version == "1.29-alpine"
+    assert no_img_update[0].fixed_version is None
+    assert "no newer image tag available" in no_img_update[0].summary
+
+    # Newer upstream image tag exists -> fixable with the target image version!
+    with_img_update = parse_trivy_json(
+        trivy_raw,
+        image_ref="goharbor/harbor-core:v2.11.0",
+        installed_image_tag="v2.11.0",
+        available_image_tag="v2.16.0",
+    )
+    assert len(with_img_update) == 1
+    assert with_img_update[0].installed_version == "v2.11.0"
+    assert with_img_update[0].fixed_version == "v2.16.0"
+    assert "openssl 3.5.0-r0 → 3.5.0-r1" in with_img_update[0].summary

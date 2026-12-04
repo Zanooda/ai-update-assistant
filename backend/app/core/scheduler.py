@@ -240,10 +240,7 @@ class PeriodicScanScheduler:
                                     .where(
                                         VulnerabilityFinding.status == "open",
                                         VulnerabilityFinding.fixed_version.is_not(None),
-                                        (
-                                            (VulnerabilityFinding.is_kev.is_(True))
-                                            | (VulnerabilityFinding.severity.in_(["CRITICAL", "HIGH"]))
-                                        ),
+                                        VulnerabilityFinding.severity == "CRITICAL",
                                     )
                                 )
                             ).all()
