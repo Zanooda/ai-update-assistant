@@ -219,6 +219,28 @@
   --color-blue-800: var(--ua-accent);
   --color-blue-900: var(--color-slate-900);
   --color-blue-950: var(--color-slate-900);
+  /* Emerald/green (online, auto-patch, fixable) use the one accent instead of Tailwind mint. */
+  --color-emerald-50: var(--ua-accent-soft);
+  --color-emerald-100: var(--ua-accent-soft);
+  --color-emerald-200: color-mix(in oklab, var(--ua-accent) 32%, transparent);
+  --color-emerald-300: color-mix(in oklab, var(--ua-accent) 45%, transparent);
+  --color-emerald-500: var(--ua-accent);
+  --color-emerald-600: var(--ua-accent);
+  --color-emerald-700: var(--ua-accent);
+  --color-emerald-800: var(--ua-accent);
+  --color-emerald-900: var(--ua-accent);
+  --color-green-50: var(--ua-accent-soft);
+  --color-green-200: color-mix(in oklab, var(--ua-accent) 32%, transparent);
+  --color-green-600: var(--ua-accent);
+  --color-green-700: var(--ua-accent);
+  --color-green-800: var(--ua-accent);
+  --color-teal-50: var(--ua-accent-soft);
+  --color-teal-100: var(--ua-accent-soft);
+  --color-teal-200: color-mix(in oklab, var(--ua-accent) 32%, transparent);
+  --color-teal-600: var(--ua-accent);
+  --color-teal-700: var(--ua-accent);
+  --color-teal-800: var(--ua-accent);
+  --color-teal-900: var(--ua-accent);
   /* Same for sky (info) so it does not read as a second accent. */
   --color-sky-50: var(--color-slate-100);
   --color-sky-200: var(--color-slate-300);
