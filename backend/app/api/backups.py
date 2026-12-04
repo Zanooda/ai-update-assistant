@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -11,12 +14,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_vault
 from app.backups.base import BackupRegistry, execute_backups
 from app.core.auth import get_current_user
-from app.core.database import get_db
+from app.core.database import get_db, get_session_factory
 from app.core.vault import CredentialVault
 from app.models.models import BackupRecord, Target, User
 from app.schemas.schemas import BackupRecordResponse, BackupTriggerRequest
 
 router = APIRouter(prefix="/api", tags=["backups"])
+logger = logging.getLogger(__name__)
+_running_manual_backups: set[str] = set()
+_background_tasks: set[asyncio.Task] = set()
 
 
 @router.get("/backups/providers", response_model=list[str])
@@ -44,6 +50,7 @@ async def list_target_backups(
 async def trigger_target_backup(
     target_id: str,
     body: BackupTriggerRequest,
+    background: bool = False,
     db: AsyncSession = Depends(get_db),
     vault: CredentialVault = Depends(get_vault),
     _: User = Depends(get_current_user),
@@ -51,6 +58,32 @@ async def trigger_target_backup(
     target = (await db.execute(select(Target).where(Target.id == target_id))).scalar_one_or_none()
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target not found")
+    if background:
+        # VM snapshots / large host backups can take longer than the reverse proxy timeout:
+        # run them detached and let the UI poll the backup list.
+        if target_id in _running_manual_backups:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A snapshot for this target is already running")
+        _running_manual_backups.add(target_id)
+
+        async def _run() -> None:
+            try:
+                async with get_session_factory()() as bg_db:
+                    bg_target = (await bg_db.execute(select(Target).where(Target.id == target_id))).scalar_one()
+                    await execute_backups(
+                        bg_target, bg_db, vault,
+                        requested_providers=body.providers or None,
+                        note=body.note or "Manual snapshot via UI",
+                    )
+            except Exception:  # noqa: BLE001 - failures are recorded per provider; never crash the loop
+                logger.exception("Background snapshot for target %s failed", target_id)
+            finally:
+                _running_manual_backups.discard(target_id)
+
+        task = asyncio.create_task(_run(), name=f"manual-backup-{target_id}")
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
+        return []
+
     records = await execute_backups(
         target,
         db,
@@ -59,6 +92,11 @@ async def trigger_target_backup(
         note=body.note or "Manual snapshot via UI",
     )
     return [BackupRecordResponse.model_validate(r) for r in records]
+
+
+@router.get("/targets/{target_id}/backups/running")
+async def target_backup_running(target_id: str, _: User = Depends(get_current_user)) -> dict:
+    return {"running": target_id in _running_manual_backups}
 
 
 @router.post("/backups/{backup_id}/restore")

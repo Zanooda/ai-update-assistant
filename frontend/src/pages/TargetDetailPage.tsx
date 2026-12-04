@@ -252,7 +252,13 @@ export function TargetDetailPage() {
     setBusy('backup');
     setError('');
     try {
-      await api.triggerBackup(targetId, [], 'Manual pre-maintenance snapshot');
+      await api.triggerBackup(targetId, [], 'Manual pre-maintenance snapshot', true);
+      // Runs in the background (VM snapshots can exceed the proxy timeout); poll until it is done.
+      for (let i = 0; i < 360; i++) {
+        await new Promise((r) => setTimeout(r, 5000));
+        const { running } = await api.backupRunning(targetId);
+        if (!running) break;
+      }
       await loadAll();
     } catch (err: any) {
       setError(err.message);

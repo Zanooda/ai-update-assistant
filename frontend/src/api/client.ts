@@ -161,11 +161,13 @@ export const api = {
 
   // Backups
   listTargetBackups: (targetId: string) => request<BackupRecord[]>(`/api/targets/${targetId}/backups`),
-  triggerBackup: (targetId: string, providers: string[] = [], note = '') =>
-    request<BackupRecord[]>(`/api/targets/${targetId}/backups`, {
+  triggerBackup: (targetId: string, providers: string[] = [], note = '', background = false) =>
+    request<BackupRecord[]>(`/api/targets/${targetId}/backups${background ? '?background=true' : ''}`, {
       method: 'POST',
       body: JSON.stringify({ providers, note }),
     }),
+  backupRunning: (targetId: string) =>
+    request<{ running: boolean }>(`/api/targets/${targetId}/backups/running`),
   restoreBackup: (backupId: string) =>
     request<{ ok: boolean; message: string }>(`/api/backups/${backupId}/restore`, { method: 'POST' }),
 
