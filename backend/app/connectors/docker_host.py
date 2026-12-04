@@ -297,6 +297,7 @@ class DockerHostConnector(BaseConnector):
             f"Target '{self.target.name}' (type: docker_host)\n"
             f"Docker Engine: {info.get('docker_version', 'unknown')} on {info.get('os', 'Linux')}\n"
             f"Containers running: {info.get('containers_running', '?')} | stopped: {info.get('containers_stopped', '?')}\n"
-            f"Tip: For Compose-managed services, update image tags in the compose file and run `docker compose pull && docker compose up -d`. "
+            f"Tip: ALWAYS investigate how each container is deployed first (`docker inspect` labels, compose files, sibling `.env` files, systemd units, Portainer/Dockge, or Git repos). "
+            f"For Compose-managed services, update image tags in the compose/`.env` file and run `docker compose pull && docker compose up -d` (never replace Compose-managed containers with raw `docker run`). "
             f"Always check `docker ps` and `docker logs --tail 50 <container>` after restarting.{sudo_tip}"
         )

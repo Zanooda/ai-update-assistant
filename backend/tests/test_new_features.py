@@ -1074,3 +1074,53 @@ async def test_summarize_unique_vulns_deduplicates_across_images_and_subpackages
         assert finding_counts["unfixed_findings"] == 3
         assert finding_counts["affected_items"] == 2
         assert finding_counts["affected_fixable_items"] == 1
+
+
+def test_docker_deployment_discovery_prompt_and_context():
+    """System prompt and Docker context must instruct the AI to inspect compose/.env/external deployment provenance."""
+    from app.agent.engine import AIUpgradeRunner, _build_system_prompt
+    from app.models.models import SoftwareItem
+
+    prompt = _build_system_prompt("Target 'media-docker'", "plan_approval", False)
+    assert "com.docker.compose.project.config_files" in prompt
+    assert ".env" in prompt
+    assert "Portainer" in prompt
+
+    items = [
+        SoftwareItem(
+            id="s1",
+            target_id="t1",
+            name="media-stack",
+            version="running(2)",
+            ecosystem="DockerCompose",
+            source_type="docker_compose",
+            metadata_json={"config_files": "/opt/stacks/media/docker-compose.yml", "status": "running(2)"},
+        ),
+        SoftwareItem(
+            id="s2",
+            target_id="t1",
+            name="lscr.io/linuxserver/sonarr",
+            version="4.0.0",
+            ecosystem="DockerImage",
+            source_type="docker_container",
+            metadata_json={
+                "container_name": "sonarr",
+                "image": "lscr.io/linuxserver/sonarr:4.0.0",
+                "compose_project": "media-stack",
+                "compose_config_files": "/opt/stacks/media/docker-compose.yml",
+            },
+        ),
+        SoftwareItem(
+            id="s3",
+            target_id="t1",
+            name="nginx",
+            version="1.25",
+            ecosystem="DockerImage",
+            source_type="docker_container",
+            metadata_json={"container_name": "standalone-web", "image": "nginx:1.25"},
+        ),
+    ]
+    ctx = AIUpgradeRunner._format_docker_deployment_context(items)
+    assert "/opt/stacks/media/docker-compose.yml" in ctx
+    assert "compose_project=media-stack" in ctx
+    assert "standalone/unknown" in ctx

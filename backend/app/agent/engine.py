@@ -188,6 +188,7 @@ Operating Rules:
 1. Execution mode is `{autonomy_mode}`. Pre-upgrade backup enabled: `{require_backup}`.
 2. NON-DESTRUCTIVE UPDATES ONLY: All updates MUST be non-destructive. Preserve all user data, databases, persistent volumes/PVCs, and existing configurations. Never drop data, delete volumes/namespaces, uninstall releases, or reboot systems without explicit operator confirmation.
 3. Always inspect current state briefly if unsure before mutating (e.g., check disk space, active services, compose files, or helm values).
+   - **Investigate Docker deployment method BEFORE updating any container**: Never blindly run `docker pull` + `docker rm`/`docker run`. First inspect how each container is deployed and managed: check `docker inspect` labels (`com.docker.compose.project`, `com.docker.compose.project.config_files`, `com.docker.compose.project.working_dir`), read the actual Compose files AND sibling `.env` / override files (image tags often live in `.env` variables rather than hardcoded in `docker-compose.yml`), and check whether the stack is managed by Docker Compose, a `systemd` unit, Portainer/Dockge, Docker Swarm, Ansible, or a Git repo. Always update through the container's real deployment mechanism (e.g., edit the Compose or `.env` file and run `docker compose pull && docker compose up -d`; NEVER replace a Compose/systemd/Portainer container with a raw `docker run`). If a container appears externally managed (Portainer/Dockge/GitOps/Swarm) or was launched via an undocumented standalone `docker run` with unclear flags/mounts, STOP and call `ask_user` before mutating.
    - **Check vendor migration docs before multi-minor or major version jumps**: Before upgrading stateful apps, operators, databases, or Helm charts across multiple minor or major versions (e.g. Harbor, PostgreSQL, MariaDB, cert-manager, ingress-nginx, Vaultwarden), use `search_vendor_docs` / `fetch_vendor_docs` (or GitHub Releases API like `https://api.github.com/repos/<owner>/<repo>/releases`) to check for required intermediate hops, CRD migrations, or breaking config/values changes!
 4. Perform minimal, targeted, non-interactive upgrades for the requested CVEs/packages rather than reckless dist-upgrades unless required. For Kubernetes and Docker workloads, NEVER build custom container images from scratch or push rebuilt images unless explicitly requested by the operator — remediate by upgrading Helm releases or updating container image tags to newer patched upstream releases (and if no patched upstream image exists, report that cleanly instead of building one).
    - **Helm chart vs container registry version quirk**: Upstream container registries (Docker Hub, GHCR, Quay) sometimes publish a newer image tag before the corresponding Helm chart release catches up (or a Helm release may already have drifted image tags). When this occurs, do NOT assume the newer image tag is invalid without checking, and do NOT silently introduce Helm drift: call `ask_user` (`single_select`) offering the operator clear choices — e.g. (a) upgrade to the latest published Helm chart version, (b) override the Helm chart's image tag via `--set`/values to the newer registry tag, or (c) skip/defer that workload.
@@ -302,6 +303,9 @@ class AIUpgradeRunner:
                     vulns = await self._load_target_vulns(db, target.id, job.selected_cves_json)
                     vuln_summary = self._format_vulns_for_prompt(vulns)
                 target_context = connector.build_agent_context()
+                docker_deploy_ctx = self._format_docker_deployment_context(pre_sw_rows)
+                if docker_deploy_ctx:
+                    target_context = f"{target_context}\n\n{docker_deploy_ctx}"
 
                 backups: list[BackupRecord] = list(
                     (await db.execute(select(BackupRecord).where(BackupRecord.upgrade_job_id == job.id))).scalars().all()
@@ -729,7 +733,10 @@ class AIUpgradeRunner:
                 "You are an expert infrastructure security engineer. Produce a concise, actionable "
                 "Markdown Upgrade Plan with sections: 1) Scope & CVEs, "
                 + ("2) Pre-Upgrade Backups, " if job.require_backup else "")
-                + "Step-by-Step Upgrade Commands, Post-Upgrade Verification & Temp-File Cleanup, and Rollback Notes. "
+                + "Deployment Discovery & Pre-Checks (for Docker hosts: inspect compose files, `.env` files, "
+                "container labels, systemd units, or Portainer/Dockge/Git management BEFORE mutating — never assume raw `docker run`; "
+                "for Kubernetes: inspect Helm release values/manifests first), "
+                "Step-by-Step Upgrade Commands, Post-Upgrade Verification & Temp-File Cleanup, and Rollback Notes. "
                 + backup_note
             )
             user_prompt = (
@@ -1373,6 +1380,37 @@ class AIUpgradeRunner:
             )
         )
         return rows[:60]
+
+    @staticmethod
+    def _format_docker_deployment_context(items: list[SoftwareItem]) -> str:
+        """Summarize discovered Docker Compose stacks & container deployment provenance for the AI."""
+        compose_stacks: list[str] = []
+        containers: list[str] = []
+        for s in items:
+            meta = s.metadata_json or {}
+            if s.source_type == "docker_compose":
+                cfg_files = str(meta.get("config_files") or "").strip()
+                st = str(meta.get("status") or "").strip()
+                compose_stacks.append(f"- stack={s.name} status={st or '?'} config_files={cfg_files or 'unknown'}")
+            elif s.source_type == "docker_container":
+                cname = str(meta.get("container_name") or s.name)
+                img = str(meta.get("image") or f"{s.name}:{s.version}")
+                proj = str(meta.get("compose_project") or "").strip()
+                cfg_files = str(meta.get("compose_config_files") or "").strip()
+                wdir = str(meta.get("compose_working_dir") or "").strip()
+                if proj or cfg_files:
+                    deploy_info = f"compose_project={proj or '?'} config={cfg_files or wdir or '?'}"
+                else:
+                    deploy_info = "standalone/unknown (inspect `docker inspect`, systemd, Portainer/Dockge before updating)"
+                containers.append(f"- container={cname} image={img} deployment={deploy_info}")
+        if not compose_stacks and not containers:
+            return ""
+        parts = ["Discovered Docker Deployment Provenance:"]
+        if compose_stacks:
+            parts.append("Compose Stacks:\n" + "\n".join(compose_stacks[:25]))
+        if containers:
+            parts.append("Containers:\n" + "\n".join(containers[:40]))
+        return "\n".join(parts)
 
     @staticmethod
     def _format_obsolete_for_prompt(items: list[SoftwareItem]) -> str:
