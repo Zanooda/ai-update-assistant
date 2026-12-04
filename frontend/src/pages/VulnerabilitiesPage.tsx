@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Search, Wrench } from 'lucide-react';
 import { api } from '../api/client';
 import { SeverityBadge, StatusBadge } from '../components/Badges';
+import { SortableTh, sortVulnerabilities, type SortDir, type VulnSortKey } from '../components/SortableHeader';
 import type { AutonomyMode, Target, Vulnerability } from '../types';
 
 export function VulnerabilitiesPage() {
@@ -17,6 +18,22 @@ export function VulnerabilitiesPage() {
   const [kevOnly, setKevOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [sortKey, setSortKey] = useState<VulnSortKey | null>(null);
+  const [sortDir, setSortDir] = useState<SortDir>('asc');
+
+  const handleSort = (key: VulnSortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir(key === 'severity' || key === 'fix_status' ? 'desc' : 'asc');
+    }
+  };
+
+  const sortedVulns = useMemo(
+    () => sortVulnerabilities(vulns, sortKey, sortDir),
+    [vulns, sortKey, sortDir]
+  );
 
   // Launch AI Remediation modal
   const [showRemediateModal, setShowRemediateModal] = useState(false);
@@ -221,7 +238,7 @@ export function VulnerabilitiesPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && load()}
-            placeholder="Search CVE ID, package, image, summary..."
+            placeholder="Search CVE ID, package, image, namespace, pod..."
             className="w-full pl-9 pr-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
           />
         </div>
@@ -295,12 +312,48 @@ export function VulnerabilitiesPage() {
                   title="Select all matching open CVEs"
                 />
               </th>
-              <th className="p-3">CVE / Advisory</th>
-              <th className="p-3">Severity</th>
-              <th className="p-3">Target</th>
-              <th className="p-3">Package / Image</th>
-              <th className="p-3">Fix Status</th>
-              <th className="p-3">Status</th>
+              <SortableTh
+                label="CVE / Advisory"
+                sortKey="cve_id"
+                activeKey={sortKey}
+                activeDir={sortDir}
+                onSort={handleSort}
+              />
+              <SortableTh
+                label="Severity"
+                sortKey="severity"
+                activeKey={sortKey}
+                activeDir={sortDir}
+                onSort={handleSort}
+              />
+              <SortableTh
+                label="Target"
+                sortKey="target_name"
+                activeKey={sortKey}
+                activeDir={sortDir}
+                onSort={handleSort}
+              />
+              <SortableTh
+                label="Package / Image"
+                sortKey="package_name"
+                activeKey={sortKey}
+                activeDir={sortDir}
+                onSort={handleSort}
+              />
+              <SortableTh
+                label="Fix Status"
+                sortKey="fix_status"
+                activeKey={sortKey}
+                activeDir={sortDir}
+                onSort={handleSort}
+              />
+              <SortableTh
+                label="Status"
+                sortKey="status"
+                activeKey={sortKey}
+                activeDir={sortDir}
+                onSort={handleSort}
+              />
               <th className="p-3 text-right">Actions</th>
             </tr>
           </thead>
@@ -311,14 +364,14 @@ export function VulnerabilitiesPage() {
                   Loading vulnerabilities...
                 </td>
               </tr>
-            ) : vulns.length === 0 ? (
+            ) : sortedVulns.length === 0 ? (
               <tr>
                 <td colSpan={8} className="p-8 text-center text-slate-500">
                   No matching CVEs found.
                 </td>
               </tr>
             ) : (
-              vulns.map((v) => (
+              sortedVulns.map((v) => (
                 <tr key={v.id} className="hover:bg-slate-50">
                   <td className="p-3">
                     {v.status === 'open' && (
@@ -358,6 +411,32 @@ export function VulnerabilitiesPage() {
                     <Link to={`/targets/${v.target_id}`} className="text-slate-900 hover:text-blue-700 font-medium">
                       {v.target_name || v.target_id.slice(0, 8)}
                     </Link>
+                    {(v.k8s_namespace || v.k8s_pod) && (
+                      <div
+                        className="mt-1 flex flex-wrap items-center gap-1"
+                        title={
+                          (v.k8s_workloads || []).length > 0
+                            ? (v.k8s_workloads || [])
+                                .map((w) => `${w.namespace}/${w.pod}${w.workload ? ` (${w.workload})` : ''}`)
+                                .join('\n')
+                            : undefined
+                        }
+                      >
+                        {v.k8s_namespace && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-mono text-[10px] font-semibold">
+                            {v.k8s_namespace}
+                          </span>
+                        )}
+                        {v.k8s_pod && (
+                          <span className="font-mono text-[11px] text-slate-600">{v.k8s_pod}</span>
+                        )}
+                        {(v.k8s_workloads?.length || 0) > 1 && (
+                          <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px]">
+                            +{(v.k8s_workloads?.length || 1) - 1}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </td>
                   <td className="p-3 font-mono text-slate-900">{v.package_name}</td>
                   <td className="p-3 font-mono whitespace-nowrap">

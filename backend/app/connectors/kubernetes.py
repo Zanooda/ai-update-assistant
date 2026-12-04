@@ -105,6 +105,7 @@ def parse_k8s_workloads(raw_json: str) -> list[DiscoveredSoftware]:
                         "kind": kind,
                         "namespace": ns,
                         "workload_name": wname,
+                        "pod_names": [],
                         "container_name": c.get("name", ""),
                         "image": image,
                         "managed_by": "helm" if managed_by_helm else "manual",
@@ -114,6 +115,111 @@ def parse_k8s_workloads(raw_json: str) -> list[DiscoveredSoftware]:
                 )
             )
     return items
+
+
+def attach_pods_to_k8s_workloads(
+    workloads: list[DiscoveredSoftware], pods_raw_json: str
+) -> list[DiscoveredSoftware]:
+    """Attach active running Pod names to matching k8s_workload items and discover standalone Pods."""
+    if not pods_raw_json.strip():
+        return workloads
+    try:
+        data = json.loads(pods_raw_json)
+    except json.JSONDecodeError:
+        return workloads
+
+    # Index workloads by (namespace, kind, workload_name) for fast matching
+    by_ns: dict[str, list[DiscoveredSoftware]] = {}
+    for w in workloads:
+        if w.source_type == "k8s_workload":
+            ns = str(w.metadata.get("namespace") or "default")
+            by_ns.setdefault(ns, []).append(w)
+
+    standalone_items: list[DiscoveredSoftware] = []
+
+    for pod in data.get("items") or []:
+        phase = str((pod.get("status") or {}).get("phase") or "")
+        if phase in ("Succeeded", "Failed"):
+            continue
+        meta = pod.get("metadata") or {}
+        ns = str(meta.get("namespace") or "default")
+        pod_name = str(meta.get("name") or "")
+        if not pod_name:
+            continue
+        owners = meta.get("ownerReferences") or []
+        spec = pod.get("spec") or {}
+        containers = (spec.get("containers") or []) + (spec.get("initContainers") or [])
+        pod_container_names = {str(c.get("name") or "") for c in containers}
+        pod_images = {str(c.get("image") or "") for c in containers}
+
+        matched_any = False
+        for w in by_ns.get(ns, []):
+            kind = str(w.metadata.get("kind") or "")
+            wname = str(w.metadata.get("workload_name") or "")
+            if not wname:
+                continue
+
+            owner_match = False
+            for o in owners:
+                okind = str(o.get("kind") or "")
+                oname = str(o.get("name") or "")
+                if kind in ("StatefulSet", "DaemonSet") and okind == kind and oname == wname:
+                    owner_match = True
+                    break
+                if kind == "Deployment" and okind == "ReplicaSet" and "-" in oname:
+                    if oname.rsplit("-", 1)[0] == wname:
+                        owner_match = True
+                        break
+                if kind == "CronJob" and okind == "Job" and oname.startswith(f"{wname}-"):
+                    owner_match = True
+                    break
+
+            if owner_match:
+                cname = str(w.metadata.get("container_name") or "")
+                img = str(w.metadata.get("image") or "")
+                if (cname and cname in pod_container_names) or (img and img in pod_images) or not containers:
+                    pods_list = list(w.metadata.get("pod_names") or [])
+                    if pod_name not in pods_list:
+                        pods_list.append(pod_name)
+                        pods_list.sort()
+                        w.metadata["pod_names"] = pods_list
+                    matched_any = True
+
+        # Capture standalone / static pods (e.g. bare Pod or Node-owned control-plane pod)
+        if not matched_any:
+            labels = meta.get("labels") or {}
+            managed_by_helm = (
+                labels.get("app.kubernetes.io/managed-by") == "Helm"
+                or "meta.helm.sh/release-name" in (meta.get("annotations") or {})
+            )
+            for c in containers:
+                image = str(c.get("image") or "")
+                if not image:
+                    continue
+                img_name, img_tag = image, "latest"
+                if ":" in image and "/" not in image.rsplit(":", 1)[1]:
+                    img_name, img_tag = image.rsplit(":", 1)
+                standalone_items.append(
+                    DiscoveredSoftware(
+                        name=img_name or f"{ns}/{pod_name}/{c.get('name', '')}",
+                        version=img_tag,
+                        ecosystem="DockerImage",
+                        source_type="k8s_workload",
+                        metadata={
+                            "kind": "Pod",
+                            "namespace": ns,
+                            "workload_name": pod_name,
+                            "pod_names": [pod_name],
+                            "container_name": str(c.get("name") or ""),
+                            "image": image,
+                            "managed_by": "helm" if managed_by_helm else "manual",
+                            "helm_release": (meta.get("annotations") or {}).get("meta.helm.sh/release-name")
+                            or labels.get("app.kubernetes.io/instance"),
+                        },
+                    )
+                )
+
+    return workloads + standalone_items
 
 
 @ConnectorRegistry.register
@@ -274,6 +380,10 @@ class KubernetesConnector(BaseConnector):
                 "kubectl get deployments,statefulsets,daemonsets,cronjobs -A -o json 2>/dev/null || echo '{}'",
                 timeout=45,
             )
+            pods_res = await transport.run_shell(
+                "kubectl get pods -A -o json 2>/dev/null || echo '{}'",
+                timeout=35,
+            )
 
             helm_items = parse_helm_releases(helm_res.stdout)
             try:
@@ -300,6 +410,7 @@ class KubernetesConnector(BaseConnector):
                 pass
 
             wl_items = parse_k8s_workloads(workloads_res.stdout)
+            wl_items = attach_pods_to_k8s_workloads(wl_items, pods_res.stdout)
             await enrich_container_image_updates(wl_items)
             items = helm_items + wl_items
             return InventorySnapshot(os_info=os_info, items=items)

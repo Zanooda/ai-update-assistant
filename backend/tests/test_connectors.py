@@ -132,3 +132,42 @@ def test_k8s_helm_and_manual_workloads_parsing():
     helm_wl = next(w for w in wl_items if w.metadata["workload_name"] == "nginx-ctrl")
     assert manual.metadata["managed_by"] == "manual"
     assert helm_wl.metadata["managed_by"] == "helm"
+
+    from app.connectors.kubernetes import attach_pods_to_k8s_workloads
+
+    pods_json = json.dumps(
+        {
+            "items": [
+                {
+                    "metadata": {
+                        "name": "manual-api-7f8d9c-abc12",
+                        "namespace": "prod",
+                        "ownerReferences": [{"kind": "ReplicaSet", "name": "manual-api-7f8d9c"}],
+                    },
+                    "spec": {"containers": [{"name": "api", "image": "ghcr.io/org/api:2.1.0"}]},
+                    "status": {"phase": "Running"},
+                },
+                {
+                    "metadata": {
+                        "name": "manual-api-old-completed",
+                        "namespace": "prod",
+                        "ownerReferences": [{"kind": "ReplicaSet", "name": "manual-api-old"}],
+                    },
+                    "spec": {"containers": [{"name": "api", "image": "ghcr.io/org/api:2.1.0"}]},
+                    "status": {"phase": "Succeeded"},
+                },
+                {
+                    "metadata": {"name": "debug-standalone", "namespace": "ops"},
+                    "spec": {"containers": [{"name": "curl", "image": "curlimages/curl:8.10.0"}]},
+                    "status": {"phase": "Running"},
+                },
+            ]
+        }
+    )
+    enriched = attach_pods_to_k8s_workloads(wl_items, pods_json)
+    assert len(enriched) == 3
+    manual2 = next(w for w in enriched if w.metadata["workload_name"] == "manual-api")
+    assert manual2.metadata["pod_names"] == ["manual-api-7f8d9c-abc12"]
+    standalone = next(w for w in enriched if w.metadata["kind"] == "Pod")
+    assert standalone.metadata["namespace"] == "ops"
+    assert standalone.metadata["pod_names"] == ["debug-standalone"]

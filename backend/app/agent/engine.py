@@ -145,7 +145,38 @@ async def resolve_ai_config(
     }
 
 
-def _build_system_prompt(target_context: str, autonomy_mode: str, require_backup: bool) -> str:
+OBSOLETE_CLEANUP_SENTINEL = "__OBSOLETE_CLEANUP__"
+
+
+def _is_obsolete_cleanup_job(selected_cves: list[str] | None) -> bool:
+    return bool(selected_cves) and selected_cves == [OBSOLETE_CLEANUP_SENTINEL]
+
+
+def _build_system_prompt(
+    target_context: str,
+    autonomy_mode: str,
+    require_backup: bool,
+    *,
+    obsolete_cleanup: bool = False,
+) -> str:
+    if obsolete_cleanup:
+        return f"""You are Update Assistant, an expert Senior Site Reliability & Linux Systems Engineer.
+Your mission for THIS run is strictly to review and safely clean up obsolete/leftover local packages on the target system (e.g., old unused kernels, orphaned or EOL libraries no longer needed by running services) — WITHOUT performing unrelated CVE remediation or general package upgrades.
+
+Target Context:
+{target_context}
+
+Operating Rules:
+1. Execution mode is `{autonomy_mode}`. Pre-upgrade backup enabled: `{require_backup}`.
+2. STRICT SCOPE — OBSOLETE CLEANUP ONLY: Do NOT run general `apt upgrade`, kernel upgrades, Helm upgrades, or unrelated CVE remediation. Focus ONLY on inspecting and safely removing confirmed obsolete/leftover packages.
+3. SAFETY FIRST: Before removing any package, verify it is NOT actively required:
+   - Never remove the currently running kernel (`uname -r`) or the sole fallback kernel (keep at least 1 known-good fallback kernel unless the operator explicitly says otherwise).
+   - Check reverse dependencies (`apt-cache rdepends --installed`, `dpkg -S`, `lsof`, `systemctl list-units`) to ensure no running daemon or needed package depends on it.
+   - Always dry-run (`apt-get -s purge ...` / `apt-get -s autoremove`) before actual removal so you know the exact removal set.
+4. INTERACTIVE QUESTIONS WHEN NEEDED: If any obsolete package is ambiguous (e.g., still referenced by a package, custom binary, or keeping vs removing a fallback kernel), STOP and call `ask_user` (`single_select` or `multi_select`) with concise choices so the operator decides what to keep or remove.
+5. After cleanup, ALWAYS call `check_service_health` (and verify GRUB/initramfs if kernels were touched, or `dpkg --audit` / `apt-get check`) before calling `finish_upgrade`.
+6. MANDATORY CLEANUP: Remove any temporary or diagnostic files you created on the target before calling `finish_upgrade`.
+"""
     return f"""You are Update Assistant, an expert Senior Site Reliability & Security Engineer.
 Your mission is to safely remediate CVEs and upgrade software on the target system, verify service health, and interactively troubleshoot any issues that arise during upgrades.
 
@@ -243,8 +274,13 @@ class AIUpgradeRunner:
                 }
                 self._file_diffs = list((job.diff_summary_json or {}).get("file_diffs") or [])
 
-                vulns = await self._load_target_vulns(db, target.id, job.selected_cves_json)
-                vuln_summary = self._format_vulns_for_prompt(vulns)
+                is_obsolete_cleanup = _is_obsolete_cleanup_job(job.selected_cves_json)
+                if is_obsolete_cleanup:
+                    obsolete_items = [s for s in pre_sw_rows if (s.metadata_json or {}).get("obsolete")]
+                    vuln_summary = self._format_obsolete_for_prompt(obsolete_items)
+                else:
+                    vulns = await self._load_target_vulns(db, target.id, job.selected_cves_json)
+                    vuln_summary = self._format_vulns_for_prompt(vulns)
                 target_context = connector.build_agent_context()
 
                 backups: list[BackupRecord] = list(
@@ -254,8 +290,22 @@ class AIUpgradeRunner:
 
                 if not self.resume_mode:
                     # --- PHASE 1: PLANNING ---
-                    await self._set_status(db, job, "planning", "Generating structured upgrade plan...")
-                    plan_md = await self._generate_plan(client, ai_cfg, target_context, vuln_summary, job)
+                    await self._set_status(
+                        db,
+                        job,
+                        "planning",
+                        "Generating obsolete-package cleanup plan..."
+                        if is_obsolete_cleanup
+                        else "Generating structured upgrade plan...",
+                    )
+                    plan_md = await self._generate_plan(
+                        client,
+                        ai_cfg,
+                        target_context,
+                        vuln_summary,
+                        job,
+                        obsolete_cleanup=is_obsolete_cleanup,
+                    )
                     job.plan_markdown = plan_md
                     await db.commit()
                     await self.hub.emit_event(db, job.id, "plan", {"plan_markdown": plan_md})
@@ -339,10 +389,20 @@ class AIUpgradeRunner:
                 if self.resume_mode:
                     prior_context = await self._build_resume_history(db, job.id)
 
+                scope_heading = "Obsolete / Leftover Packages Scope" if is_obsolete_cleanup else "Target CVEs / Scope"
+                action_verb = (
+                    "RESUME the previously interrupted obsolete-package cleanup"
+                    if (self.resume_mode and is_obsolete_cleanup)
+                    else "Execute the approved obsolete-package cleanup plan"
+                    if is_obsolete_cleanup
+                    else "RESUME the previously interrupted upgrade"
+                    if self.resume_mode
+                    else "Execute the approved upgrade plan"
+                )
                 initial_user_prompt = (
-                    f"{'RESUME the previously interrupted upgrade' if self.resume_mode else 'Execute the approved upgrade plan'} for target '{target.name}'.\n\n"
-                    f"Plan:\n{plan_md or '(continue upgrading selected CVEs safely)'}\n\n"
-                    f"Target CVEs / Scope:\n{vuln_summary}\n\n"
+                    f"{action_verb} for target '{target.name}'.\n\n"
+                    f"Plan:\n{plan_md or ('(continue cleaning up obsolete packages safely)' if is_obsolete_cleanup else '(continue upgrading selected CVEs safely)')}\n\n"
+                    f"{scope_heading}:\n{vuln_summary}\n\n"
                     f"Pre-upgrade Backups Taken:\n"
                     + ("\n".join(f"- id={b.id} provider={b.provider} ref={b.snapshot_ref}" for b in backups if b.status == "created") or "- None")
                     + (f"\n\nOperator instructions: {job.user_instructions}" if job.user_instructions else "")
@@ -353,7 +413,12 @@ class AIUpgradeRunner:
                 messages: list[dict[str, Any]] = [
                     {
                         "role": "system",
-                        "content": _build_system_prompt(target_context, job.autonomy_mode, job.require_backup),
+                        "content": _build_system_prompt(
+                            target_context,
+                            job.autonomy_mode,
+                            job.require_backup,
+                            obsolete_cleanup=is_obsolete_cleanup,
+                        ),
                     },
                     {"role": "user", "content": initial_user_prompt},
                 ]
@@ -605,37 +670,56 @@ class AIUpgradeRunner:
         target_context: str,
         vuln_summary: str,
         job: UpgradeJob,
+        *,
+        obsolete_cleanup: bool = False,
     ) -> str:
         backup_note = (
             "Include pre-upgrade backup steps."
             if job.require_backup
-            else "Pre-upgrade backup is DISABLED for this run — do not run backup steps; proceed directly to upgrade steps."
+            else "Pre-upgrade backup is DISABLED for this run — do not run backup steps; proceed directly to execution steps."
         )
+        if obsolete_cleanup:
+            sys_prompt = (
+                "You are an expert Linux & infrastructure systems engineer. Produce a concise, actionable "
+                "Markdown Obsolete-Package Cleanup Plan with sections: 1) Obsolete Packages in Scope, "
+                + ("2) Pre-Cleanup Backups, " if job.require_backup else "")
+                + "Dependency & Running-Service Safety Checks, Step-by-Step Safe Removal Commands (dry-run first), "
+                "Post-Cleanup Verification, and Rollback Notes. "
+                "STRICT SCOPE: This job is ONLY for reviewing and safely cleaning up obsolete/leftover local packages — "
+                "do NOT propose unrelated CVE remediation or general system upgrades. "
+                + backup_note
+            )
+            user_prompt = (
+                f"Target:\n{target_context}\n\n"
+                f"Obsolete / Leftover Packages to review:\n{vuln_summary}\n\n"
+                f"Additional instructions: {job.user_instructions or 'None'}"
+            )
+        else:
+            sys_prompt = (
+                "You are an expert infrastructure security engineer. Produce a concise, actionable "
+                "Markdown Upgrade Plan with sections: 1) Scope & CVEs, "
+                + ("2) Pre-Upgrade Backups, " if job.require_backup else "")
+                + "Step-by-Step Upgrade Commands, Post-Upgrade Verification & Temp-File Cleanup, and Rollback Notes. "
+                + backup_note
+            )
+            user_prompt = (
+                f"Target:\n{target_context}\n\n"
+                f"CVEs / Packages to remediate:\n{vuln_summary}\n\n"
+                f"Additional instructions: {job.user_instructions or 'None'}"
+            )
         resp = await client.chat.completions.create(
             model=ai_cfg["model"],
             temperature=ai_cfg.get("temperature", 0.1),
             messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "You are an expert infrastructure security engineer. Produce a concise, actionable "
-                        "Markdown Upgrade Plan with sections: 1) Scope & CVEs, "
-                        + ("2) Pre-Upgrade Backups, " if job.require_backup else "")
-                        + "Step-by-Step Upgrade Commands, Post-Upgrade Verification & Temp-File Cleanup, and Rollback Notes. "
-                        + backup_note
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"Target:\n{target_context}\n\n"
-                        f"CVEs / Packages to remediate:\n{vuln_summary}\n\n"
-                        f"Additional instructions: {job.user_instructions or 'None'}"
-                    ),
-                },
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
             ],
         )
-        return resp.choices[0].message.content or "Upgrade affected packages and verify health."
+        return resp.choices[0].message.content or (
+            "Review obsolete packages, verify dependencies, and safely remove confirmed leftovers."
+            if obsolete_cleanup
+            else "Upgrade affected packages and verify health."
+        )
 
     async def _dispatch_tool(
         self,
@@ -1259,6 +1343,19 @@ class AIUpgradeRunner:
             )
         )
         return rows[:60]
+
+    @staticmethod
+    def _format_obsolete_for_prompt(items: list[SoftwareItem]) -> str:
+        if not items:
+            return "Inspect the host for obsolete/orphaned local packages (e.g. `apt list '?obsolete'`, `apt-get -s autoremove`) and safely review them."
+        lines = []
+        for s in items[:80]:
+            meta = s.metadata_json or {}
+            reason = str(meta.get("obsolete_reason") or "obsolete/local package")
+            lines.append(f"- {s.name} ({s.version}) [{s.ecosystem}] — {reason}")
+        if len(items) > 80:
+            lines.append(f"... and {len(items) - 80} more obsolete package(s).")
+        return "\n".join(lines)
 
     @staticmethod
     def _format_vulns_for_prompt(vulns: list[VulnerabilityFinding]) -> str:

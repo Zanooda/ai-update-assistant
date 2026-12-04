@@ -440,12 +440,18 @@ async def list_target_vulnerabilities(
     if kev_only:
         q = q.where(VulnerabilityFinding.is_kev.is_(True))
     if search:
+        from sqlalchemy import or_
+
+        from app.api.vulnerabilities import build_k8s_search_clauses
+
         like = f"%{search}%"
-        q = q.where(
-            (VulnerabilityFinding.cve_id.ilike(like))
-            | (VulnerabilityFinding.package_name.ilike(like))
-            | (VulnerabilityFinding.summary.ilike(like))
-        )
+        search_clauses = [
+            VulnerabilityFinding.cve_id.ilike(like),
+            VulnerabilityFinding.package_name.ilike(like),
+            VulnerabilityFinding.summary.ilike(like),
+        ]
+        search_clauses.extend(await build_k8s_search_clauses(db, like, target_id=target_id))
+        q = q.where(or_(*search_clauses))
     sev_rank = case(
         (VulnerabilityFinding.severity == "CRITICAL", 1),
         (VulnerabilityFinding.severity == "HIGH", 2),
@@ -465,4 +471,6 @@ async def list_target_vulnerabilities(
             ).limit(500)
         )
     ).scalars().all()
-    return [VulnerabilityResponse.model_validate(r) for r in rows]
+    from app.api.vulnerabilities import enrich_vulnerabilities_with_k8s
+
+    return await enrich_vulnerabilities_with_k8s(db, list(rows))

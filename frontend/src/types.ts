@@ -123,6 +123,13 @@ export interface ScanRun {
   error_message: string | null;
 }
 
+export interface K8sWorkloadRef {
+  namespace: string;
+  pod: string;
+  workload: string;
+  kind: string;
+}
+
 export interface Vulnerability {
   id: string;
   target_id: string;
@@ -145,6 +152,10 @@ export interface Vulnerability {
   status: string;
   first_seen_at: string;
   resolved_at: string | null;
+  k8s_namespace?: string | null;
+  k8s_pod?: string | null;
+  k8s_workload?: string | null;
+  k8s_workloads?: K8sWorkloadRef[];
 }
 
 export interface BackupRecord {

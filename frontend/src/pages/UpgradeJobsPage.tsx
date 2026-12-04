@@ -51,7 +51,10 @@ export function UpgradeJobsPage() {
                     </div>
                     <div className="text-xs text-slate-500">
                       Autonomy: <span className="text-slate-700 font-medium">{j.autonomy_mode}</span> · Backup:{' '}
-                      {j.require_backup ? 'Enabled' : 'Skipped'} · CVEs: {j.selected_cves_json.length || 'All open'}
+                      {j.require_backup ? 'Enabled' : 'Skipped'} ·{' '}
+                      {j.selected_cves_json.length === 1 && j.selected_cves_json[0] === '__OBSOLETE_CLEANUP__'
+                        ? 'Scope: Obsolete package cleanup'
+                        : `CVEs: ${j.selected_cves_json.length || 'All open'}`}
                     </div>
                   </div>
                 </div>

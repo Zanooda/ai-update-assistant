@@ -235,6 +235,10 @@ class VulnerabilityResponse(BaseModel):
     status: str
     first_seen_at: datetime
     resolved_at: datetime | None
+    k8s_namespace: str | None = None
+    k8s_pod: str | None = None
+    k8s_workload: str | None = None
+    k8s_workloads: list[dict[str, str]] = Field(default_factory=list)
 
 
 class VulnerabilityStatusUpdate(BaseModel):

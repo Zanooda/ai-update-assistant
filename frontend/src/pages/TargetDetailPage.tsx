@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { JumphostChainPill, SeverityBadge, StatusBadge, TargetTypeIcon } from '../components/Badges';
+import { SortableTh, sortVulnerabilities, type SortDir, type VulnSortKey } from '../components/SortableHeader';
 import type {
   AutonomyMode,
   AutoRemediateSeverity,
@@ -36,7 +37,23 @@ export function TargetDetailPage() {
   const [cveKevOnly, setCveKevOnly] = useState(false);
   const [cveSeverity, setCveSeverity] = useState('');
   const [cveSearch, setCveSearch] = useState('');
+  const [cveSortKey, setCveSortKey] = useState<VulnSortKey | null>(null);
+  const [cveSortDir, setCveSortDir] = useState<SortDir>('asc');
   const [selectedCves, setSelectedCves] = useState<Set<string>>(new Set());
+
+  const handleCveSort = (key: VulnSortKey) => {
+    if (cveSortKey === key) {
+      setCveSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setCveSortKey(key);
+      setCveSortDir(key === 'severity' || key === 'fix_status' ? 'desc' : 'asc');
+    }
+  };
+
+  const sortedVulns = useMemo(
+    () => sortVulnerabilities(vulns, cveSortKey, cveSortDir),
+    [vulns, cveSortKey, cveSortDir]
+  );
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -50,7 +67,7 @@ export function TargetDetailPage() {
 
   // Launch AI Upgrade modal
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
-  const [upgradeScope, setUpgradeScope] = useState<'selected' | 'filtered' | 'all'>('filtered');
+  const [upgradeScope, setUpgradeScope] = useState<'selected' | 'filtered' | 'all' | 'obsolete'>('filtered');
   const [autonomyMode, setAutonomyMode] = useState<AutonomyMode>('plan_approval');
   const [requireBackup, setRequireBackup] = useState(false);
   const [instructions, setInstructions] = useState('');
@@ -144,7 +161,7 @@ export function TargetDetailPage() {
     });
   };
 
-  const openUpgradeModal = (forcedScope?: 'selected' | 'filtered' | 'all') => {
+  const openUpgradeModal = (forcedScope?: 'selected' | 'filtered' | 'all' | 'obsolete') => {
     if (forcedScope) {
       setUpgradeScope(forcedScope);
     } else if (selectedCves.size > 0) {
@@ -153,6 +170,9 @@ export function TargetDetailPage() {
       setUpgradeScope('filtered');
     } else {
       setUpgradeScope('all');
+    }
+    if (forcedScope !== 'obsolete') {
+      setInstructions('');
     }
     setShowUpgradeModal(true);
   };
@@ -232,11 +252,13 @@ export function TargetDetailPage() {
     e.preventDefault();
     if (!targetId) return;
     const scopeCveIds =
-      upgradeScope === 'selected'
-        ? Array.from(selectedCves)
-        : upgradeScope === 'filtered'
-          ? filteredCveIds
-          : [];
+      upgradeScope === 'obsolete'
+        ? ['__OBSOLETE_CLEANUP__']
+        : upgradeScope === 'selected'
+          ? Array.from(selectedCves)
+          : upgradeScope === 'filtered'
+            ? filteredCveIds
+            : [];
     if (upgradeScope === 'filtered' && scopeCveIds.length === 0) {
       setError('No CVEs match the current filter. Adjust the filter or switch scope to "All open CVEs / Custom".');
       return;
@@ -325,10 +347,22 @@ export function TargetDetailPage() {
 
   const filteredSoftware = software.filter((s) => {
     if (swObsoleteOnly && !s.metadata_json?.obsolete) return false;
-    if (swSearch && !s.name.toLowerCase().includes(swSearch.toLowerCase())) return false;
+    if (swSearch) {
+      const q = swSearch.toLowerCase();
+      const ns = String(s.metadata_json?.namespace || '').toLowerCase();
+      const wl = String(s.metadata_json?.workload_name || '').toLowerCase();
+      const pods = Array.isArray(s.metadata_json?.pod_names)
+        ? s.metadata_json.pod_names.join(' ').toLowerCase()
+        : '';
+      if (!s.name.toLowerCase().includes(q) && !ns.includes(q) && !wl.includes(q) && !pods.includes(q)) {
+        return false;
+      }
+    }
     return true;
   });
-  const obsoleteCount = software.filter((s) => s.metadata_json?.obsolete).length;
+  const obsoletePackages = software.filter((s) => s.metadata_json?.obsolete);
+  const obsoleteCount = obsoletePackages.length;
+  const showK8sCveCol = target.target_type === 'kubernetes' || vulns.some((v) => v.k8s_namespace || v.k8s_pod);
 
   return (
     <div className="space-y-6">
@@ -508,7 +542,7 @@ export function TargetDetailPage() {
               value={cveSearch}
               onChange={(e) => setCveSearch(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && loadVulns(cveFixableOnly, cveKevOnly, cveSeverity, cveSearch)}
-              placeholder="Search CVE or package..."
+              placeholder={showK8sCveCol ? 'Search CVE, package, namespace, or pod...' : 'Search CVE or package...'}
               className="flex-1 min-w-[200px] max-w-sm px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
             />
             <button
@@ -532,26 +566,72 @@ export function TargetDetailPage() {
                       title="Select all matching CVEs"
                     />
                   </th>
-                  <th className="p-3">CVE / Advisory</th>
-                  <th className="p-3">Severity</th>
-                  <th className="p-3">Package / Image</th>
-                  <th className="p-3">Fix Status</th>
-                  <th className="p-3">Engine</th>
+                  <SortableTh
+                    label="CVE / Advisory"
+                    sortKey="cve_id"
+                    activeKey={cveSortKey}
+                    activeDir={cveSortDir}
+                    onSort={handleCveSort}
+                  />
+                  <SortableTh
+                    label="Severity"
+                    sortKey="severity"
+                    activeKey={cveSortKey}
+                    activeDir={cveSortDir}
+                    onSort={handleCveSort}
+                  />
+                  {showK8sCveCol && (
+                    <SortableTh
+                      label="Namespace / Pod"
+                      sortKey="k8s"
+                      activeKey={cveSortKey}
+                      activeDir={cveSortDir}
+                      onSort={handleCveSort}
+                    />
+                  )}
+                  <SortableTh
+                    label="Package / Image"
+                    sortKey="package_name"
+                    activeKey={cveSortKey}
+                    activeDir={cveSortDir}
+                    onSort={handleCveSort}
+                  />
+                  <SortableTh
+                    label="Fix Status"
+                    sortKey="fix_status"
+                    activeKey={cveSortKey}
+                    activeDir={cveSortDir}
+                    onSort={handleCveSort}
+                  />
+                  <SortableTh
+                    label="Engine"
+                    sortKey="source_engine"
+                    activeKey={cveSortKey}
+                    activeDir={cveSortDir}
+                    onSort={handleCveSort}
+                  />
                   <th className="p-3">Summary</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {vulns.length === 0 ? (
+                {sortedVulns.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-500">
+                    <td colSpan={showK8sCveCol ? 8 : 7} className="p-8 text-center text-slate-500">
                       {cveFixableOnly
                         ? 'No fixable CVEs found. Toggle "All (incl. unfixed)" to view advisories without a distro patch yet.'
                         : 'No open CVEs found. Run Collect Inventory followed by Scan CVEs.'}
                     </td>
                   </tr>
                 ) : (
-                  vulns.map((v) => {
+                  sortedVulns.map((v) => {
                     const href = v.references_json[0] || `https://osv.dev/vulnerability/${v.cve_id}`;
+                    const k8sList = v.k8s_workloads || [];
+                    const k8sTooltip =
+                      k8sList.length > 0
+                        ? k8sList
+                            .map((w) => `${w.namespace}/${w.pod}${w.workload ? ` (${w.workload})` : ''}`)
+                            .join('\n')
+                        : undefined;
                     return (
                       <tr key={v.id} className="hover:bg-slate-50">
                         <td className="p-3">
@@ -586,6 +666,29 @@ export function TargetDetailPage() {
                         <td className="p-3">
                           <SeverityBadge severity={v.severity} />
                         </td>
+                        {showK8sCveCol && (
+                          <td className="p-3 whitespace-nowrap" title={k8sTooltip}>
+                            {v.k8s_namespace || v.k8s_pod ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                {v.k8s_namespace && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-mono text-[10px] font-semibold">
+                                    {v.k8s_namespace}
+                                  </span>
+                                )}
+                                {v.k8s_pod && (
+                                  <span className="font-mono text-slate-800">{v.k8s_pod}</span>
+                                )}
+                                {k8sList.length > 1 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-sans">
+                                    +{k8sList.length - 1}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                        )}
                         <td className="p-3 font-mono text-slate-900">{v.package_name}</td>
                         <td className="p-3 font-mono whitespace-nowrap">
                           {v.fixed_version ? (
@@ -639,7 +742,7 @@ export function TargetDetailPage() {
                 <button
                   onClick={() => {
                     setInstructions('Safely review and clean up obsolete/leftover local packages (e.g. old kernels or EOL libraries no longer needed by running services) without removing any actively required software.');
-                    openUpgradeModal('all');
+                    openUpgradeModal('obsolete');
                   }}
                   className="px-3 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-xs font-medium text-amber-900 border border-amber-300"
                 >
@@ -660,22 +763,44 @@ export function TargetDetailPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {filteredSoftware.slice(0, 250).map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50">
-                    <td className="p-3 font-mono text-slate-900">
-                      {s.name}
-                      {s.metadata_json?.obsolete && (
-                        <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-sans bg-amber-50 text-amber-800 border border-amber-200">
-                          obsolete
-                        </span>
-                      )}
-                    </td>
-                    <td className="p-3 text-slate-600">{s.source_type}</td>
-                    <td className="p-3 text-slate-600">{s.ecosystem}</td>
-                    <td className="p-3 font-mono text-slate-700">{s.version}</td>
-                    <td className="p-3 font-mono text-emerald-700 font-medium">{s.available_version || '—'}</td>
-                  </tr>
-                ))}
+                {filteredSoftware.slice(0, 250).map((s) => {
+                  const swNs = s.metadata_json?.namespace;
+                  const swPods: string[] = Array.isArray(s.metadata_json?.pod_names) ? s.metadata_json.pod_names : [];
+                  const swPodLabel = swPods[0] || s.metadata_json?.workload_name || '';
+                  return (
+                    <tr key={s.id} className="hover:bg-slate-50">
+                      <td className="p-3 font-mono text-slate-900">
+                        <div>
+                          {s.name}
+                          {s.metadata_json?.obsolete && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-sans bg-amber-50 text-amber-800 border border-amber-200">
+                              obsolete
+                            </span>
+                          )}
+                        </div>
+                        {s.source_type === 'k8s_workload' && (swNs || swPodLabel) && (
+                          <div className="mt-1 flex items-center gap-1.5 text-[10px]" title={swPods.length > 0 ? swPods.join('\n') : undefined}>
+                            {swNs && (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold">
+                                {swNs}
+                              </span>
+                            )}
+                            {swPodLabel && <span className="text-slate-600">{swPodLabel}</span>}
+                            {swPods.length > 1 && (
+                              <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 font-sans">
+                                +{swPods.length - 1}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3 text-slate-600">{s.source_type}</td>
+                      <td className="p-3 text-slate-600">{s.ecosystem}</td>
+                      <td className="p-3 font-mono text-slate-700">{s.version}</td>
+                      <td className="p-3 font-mono text-emerald-700 font-medium">{s.available_version || '—'}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -833,7 +958,9 @@ export function TargetDetailPage() {
                 </div>
                 <div className="text-xs text-slate-500 mt-1 flex items-center justify-between gap-2">
                   <span>
-                    Targeting {j.selected_cves_json.length || 'all open'} CVE(s)
+                    {j.selected_cves_json.length === 1 && j.selected_cves_json[0] === '__OBSOLETE_CLEANUP__'
+                      ? 'Scope: Obsolete package cleanup'
+                      : `Targeting ${j.selected_cves_json.length || 'all open'} CVE(s)`}
                     {j.error_message && <span className="text-red-600 ml-2">· {j.error_message}</span>}
                   </span>
                   <span>{new Date(j.started_at).toLocaleString()}</span>
@@ -850,14 +977,29 @@ export function TargetDetailPage() {
           <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 shadow-xl">
             <h2 className="text-lg font-bold text-slate-900 mb-1 flex items-center gap-2">
               <Wrench className="w-5 h-5 text-blue-600" />
-              Launch AI Upgrade & Remediation
+              {upgradeScope === 'obsolete' ? 'Clean Up Obsolete Packages with AI' : 'Launch AI Upgrade & Remediation'}
             </h2>
             <p className="text-xs text-slate-500 mb-3">
               Target: <span className="text-slate-900 font-semibold">{target.name}</span>
             </p>
             <div className="mb-4 p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-              <div className="text-xs font-semibold text-slate-800">Remediation Scope</div>
+              <div className="text-xs font-semibold text-slate-800">
+                {upgradeScope === 'obsolete' ? 'Cleanup Scope' : 'Remediation Scope'}
+              </div>
               <div className="flex flex-wrap gap-1.5">
+                {obsoleteCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setUpgradeScope('obsolete')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                      upgradeScope === 'obsolete'
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-white text-amber-800 border-amber-300 hover:bg-amber-50'
+                    }`}
+                  >
+                    Obsolete Packages Only ({obsoleteCount})
+                  </button>
+                )}
                 {selectedCves.size > 0 && (
                   <button
                     type="button"
@@ -896,6 +1038,20 @@ export function TargetDetailPage() {
                   All open CVEs / Custom
                 </button>
               </div>
+              {upgradeScope === 'obsolete' && (
+                <div className="text-[11px] text-slate-600 space-y-1 pt-1">
+                  <div>
+                    Focused strictly on reviewing and safely removing <strong>{obsoleteCount}</strong> obsolete/leftover
+                    package(s) — will <strong>not</strong> remediate unrelated CVEs.
+                  </div>
+                  {obsoletePackages.length > 0 && (
+                    <div className="font-mono text-slate-700">
+                      {obsoletePackages.slice(0, 8).map((p) => p.name).join(', ')}
+                      {obsoletePackages.length > 8 ? ` +${obsoletePackages.length - 8} more` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
               {upgradeScope === 'filtered' && (
                 <div className="text-[11px] text-slate-600 space-y-1.5 pt-1">
                   <div className="flex flex-wrap items-center gap-1">

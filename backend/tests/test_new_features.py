@@ -778,3 +778,229 @@ async def test_vendor_docs_ssrf_guard_and_parsing(monkeypatch):
         assert len(search_res["results"]) == 1
         assert search_res["results"][0]["url"] == "https://goharbor.io/docs/upgrade/"
         assert "one minor version" in search_res["results"][0]["snippet"]
+
+
+@pytest.mark.asyncio
+async def test_k8s_cve_enrichment_and_namespace_pod_search(db_session_factory, test_settings, test_vault):
+    """Kubernetes CVEs should expose namespace & pod names (across shared images) and support searching by them."""
+    import httpx
+
+    from app.api.deps import get_vault
+    from app.core.config import get_settings
+    from app.core.database import get_db
+    from app.main import create_app
+    from app.models.models import SoftwareItem, Target, VulnerabilityFinding
+
+    async with db_session_factory() as db:
+        t = Target(id="k8s-cluster-1", name="prod-k8s", target_type="kubernetes", status="online")
+        db.add(t)
+        sw1 = SoftwareItem(
+            id="sw-k8s-1",
+            target_id=t.id,
+            name="docker.io/postgres",
+            version="17-alpine",
+            ecosystem="DockerImage",
+            source_type="k8s_workload",
+            metadata_json={
+                "kind": "Deployment",
+                "namespace": "billing",
+                "workload_name": "billing-db",
+                "pod_names": ["billing-db-6b7c8-x1y2z"],
+                "image": "docker.io/postgres:17-alpine",
+            },
+        )
+        # Second workload sharing the exact same container image in a different namespace (without pod_names yet -> falls back to workload_name)
+        sw2 = SoftwareItem(
+            id="sw-k8s-2",
+            target_id=t.id,
+            name="docker.io/postgres",
+            version="17-alpine",
+            ecosystem="DockerImage",
+            source_type="k8s_workload",
+            metadata_json={
+                "kind": "StatefulSet",
+                "namespace": "analytics",
+                "workload_name": "analytics-db",
+                "image": "docker.io/postgres:17-alpine",
+            },
+        )
+        db.add_all([sw1, sw2])
+        db.add(
+            VulnerabilityFinding(
+                id="vuln-k8s-1",
+                target_id=t.id,
+                software_item_id=sw1.id,
+                cve_id="CVE-2026-99999",
+                package_name="docker.io/postgres:17-alpine (openssl)",
+                installed_version="17-alpine",
+                fixed_version="17.2-alpine",
+                ecosystem="alpine",
+                severity="CRITICAL",
+                summary="Test K8s CVE",
+                source_engine="trivy",
+                status="open",
+            )
+        )
+        await db.commit()
+
+    app = create_app()
+
+    async def _override_db():
+        async with db_session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_settings] = lambda: test_settings
+    app.dependency_overrides[get_vault] = lambda: test_vault
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        r_setup = await client.post("/api/auth/setup", json={"username": "admin", "password": "strongpassword123"})
+        headers = {"Authorization": f"Bearer {r_setup.json()['access_token']}"}
+
+        # Target-level CVE endpoint includes namespace, pod name, and all matching workloads for shared images
+        r_target = await client.get("/api/targets/k8s-cluster-1/vulnerabilities", headers=headers)
+        assert r_target.status_code == 200
+        data = r_target.json()
+        assert len(data) == 1
+        assert data[0]["k8s_namespace"] == "billing"
+        assert data[0]["k8s_pod"] == "billing-db-6b7c8-x1y2z"
+        assert data[0]["k8s_workload"] == "Deployment/billing-db"
+        assert len(data[0]["k8s_workloads"]) == 2
+        assert {w["namespace"] for w in data[0]["k8s_workloads"]} == {"billing", "analytics"}
+        assert {w["pod"] for w in data[0]["k8s_workloads"]} == {"billing-db-6b7c8-x1y2z", "analytics-db"}
+
+        # Searching by namespace (even the secondary shared namespace!) and by pod name works on both endpoints
+        r_ns = await client.get("/api/vulnerabilities", params={"search": "analytics"}, headers=headers)
+        assert r_ns.status_code == 200
+        assert len(r_ns.json()) == 1
+        assert r_ns.json()[0]["k8s_namespace"] == "billing"
+
+        r_pod = await client.get(
+            "/api/targets/k8s-cluster-1/vulnerabilities", params={"search": "billing-db-6b7c8"}, headers=headers
+        )
+        assert r_pod.status_code == 200
+        assert len(r_pod.json()) == 1
+
+        r_miss = await client.get("/api/vulnerabilities", params={"search": "nonexistent-ns"}, headers=headers)
+        assert r_miss.status_code == 200
+        assert r_miss.json() == []
+
+
+@pytest.mark.asyncio
+async def test_obsolete_cleanup_job_excludes_unrelated_cves(db_session_factory, test_settings, test_vault, monkeypatch):
+    """Obsolete cleanup jobs must use an obsolete-only prompt and NOT inject open CVEs."""
+    from types import SimpleNamespace
+
+    from app.agent.engine import AIUpgradeRunner, ActiveJobHandle, OBSOLETE_CLEANUP_SENTINEL
+    from app.connectors.base import ConnectorRegistry, HealthCheckResult, InventorySnapshot
+    from app.models.models import SoftwareItem, Target, UpgradeJob, VulnerabilityFinding
+
+    captured_prompts: list[list[dict]] = []
+
+    class FakeCompletions:
+        async def create(self, **kwargs):
+            captured_prompts.append(kwargs["messages"])
+            if len(captured_prompts) == 1:
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content="# Obsolete Cleanup Plan", tool_calls=None))]
+                )
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="Cleanup complete",
+                            tool_calls=[
+                                SimpleNamespace(
+                                    id="tc-1",
+                                    function=SimpleNamespace(
+                                        name="finish_upgrade",
+                                        arguments=json.dumps({"status": "completed", "summary": "Removed obsolete pkgs"}),
+                                    ),
+                                )
+                            ],
+                        )
+                    )
+                ]
+            )
+
+    fake_openai = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+
+    class DummyConn:
+        def build_agent_context(self) -> str:
+            return "Target 'app-01' (Ubuntu 24.04)"
+
+        async def collect_inventory(self) -> InventorySnapshot:
+            return InventorySnapshot(os_info={"pretty_name": "Ubuntu 24.04"}, items=[])
+
+        async def check_health(self, services=None) -> HealthCheckResult:
+            return HealthCheckResult(healthy=True, summary="ok", checks=[])
+
+    monkeypatch.setattr(ConnectorRegistry, "create", lambda *a, **kw: DummyConn())
+
+    async with db_session_factory() as db:
+        t = Target(id="obs-target-1", name="app-01", target_type="linux_ssh", status="online")
+        db.add(t)
+        db.add_all(
+            [
+                SoftwareItem(
+                    id="sw-obs-1",
+                    target_id=t.id,
+                    name="libssl1.1",
+                    version="1.1.1f-1ubuntu2.22",
+                    ecosystem="Debian",
+                    source_type="deb",
+                    metadata_json={"obsolete": True, "obsolete_reason": "local/obsolete package"},
+                ),
+                SoftwareItem(
+                    id="sw-norm-1",
+                    target_id=t.id,
+                    name="openssl",
+                    version="3.0.2",
+                    ecosystem="Debian",
+                    source_type="deb",
+                    metadata_json={},
+                ),
+                VulnerabilityFinding(
+                    id="vuln-unrelated-1",
+                    target_id=t.id,
+                    software_item_id="sw-norm-1",
+                    cve_id="CVE-2026-UNRELATED-999",
+                    package_name="openssl",
+                    installed_version="3.0.2",
+                    fixed_version="3.0.13",
+                    ecosystem="Debian",
+                    severity="CRITICAL",
+                    summary="Unrelated OpenSSL CVE",
+                    source_engine="osv",
+                    status="open",
+                ),
+            ]
+        )
+        job = UpgradeJob(
+            id="job-obs-1",
+            target_id=t.id,
+            autonomy_mode="autonomous",
+            require_backup=False,
+            selected_cves_json=[OBSOLETE_CLEANUP_SENTINEL],
+            user_instructions="Remove confirmed obsolete packages safely.",
+            status="queued",
+        )
+        db.add(job)
+        await db.commit()
+
+    runner = AIUpgradeRunner(
+        "job-obs-1",
+        ActiveJobHandle(job_id="job-obs-1"),
+        session_factory=db_session_factory,
+        vault=test_vault,
+        settings=test_settings,
+        openai_client=fake_openai,
+    )
+    await runner.run()
+
+    assert len(captured_prompts) == 2
+    for msgs in captured_prompts:
+        joined = "\n".join(str(m.get("content", "")) for m in msgs)
+        assert "libssl1.1" in joined
+        assert "CVE-2026-UNRELATED-999" not in joined
+        assert "obsolete" in joined.lower()
