@@ -153,6 +153,9 @@ class KubernetesBackupProvider(BaseBackupProvider):
                 "ttl": str(cfg.get("velero_ttl") or "168h0m0s"),
                 "storageLocation": bsl_name,
                 "defaultVolumesToFsBackup": bool(cfg.get("velero_fs_backup", True)),
+                # CSI snapshots are only attempted for volumes no running pod mounts; on clusters whose
+                # storage class has no VolumeSnapshotClass that fails the whole backup. Off by default.
+                "snapshotVolumes": bool(cfg.get("velero_snapshot_volumes", False)),
                 "excludedResources": list(_VELERO_EXCLUDED_RESOURCES),
             }
             if namespaces:

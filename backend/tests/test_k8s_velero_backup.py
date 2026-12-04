@@ -60,6 +60,7 @@ async def test_oadp_backup_uses_openshift_adp_and_waits(run) -> None:
     assert '"namespace": "openshift-adp"' in apply_cmd
     assert '"storageLocation": "truenas"' in apply_cmd
     assert '"defaultVolumesToFsBackup": true' in apply_cmd
+    assert '"snapshotVolumes": false' in apply_cmd
     assert '"includedNamespaces": ["buzz", "grafana"]' in apply_cmd
     assert out.metadata["velero_backup"] and out.metadata["velero_namespace"] == "openshift-adp"
 
