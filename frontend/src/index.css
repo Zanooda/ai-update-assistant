@@ -1,180 +1,206 @@
 @import "tailwindcss";
-@import "@fontsource-variable/figtree";
-@import "@fontsource-variable/jetbrains-mono";
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
 
-/* Dark mode follows the class on <html> (set from the theme toggle or the OS preference). */
+/* Dark mode follows the class on <html> (set from the theme switch or the OS preference). */
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Figtree Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Semantic surfaces */
+  /* Tighter, tool-like corners everywhere (existing rounded-* classes pick these up). */
+  --radius-md: 0.3125rem;
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.5rem;
+
   --color-canvas: var(--ua-canvas);
   --color-surface: var(--ua-surface);
   --color-surface-raised: var(--ua-surface-raised);
   --color-ink: var(--ua-ink);
   --color-ink-soft: var(--ua-ink-soft);
-  --color-brand: var(--ua-brand);
-  --color-brand-soft: var(--ua-brand-soft);
+  --color-brand: var(--ua-accent);
+  --color-brand-soft: var(--ua-accent-soft);
+  --color-line: var(--ua-line);
 
-  /* Severity (status palette: never reused for series) */
+  /* Severity (status palette, never reused for series; always paired with a text label) */
   --color-sev-critical: #d03b3b;
   --color-sev-high: #ec835a;
-  --color-sev-medium: #fab219;
-  --color-sev-low: #8b97a8;
+  --color-sev-medium: #e0a21a;
+  --color-sev-low: #9a968e;
 
-  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.04), 0 1px 3px rgb(15 23 42 / 0.06);
-  --shadow-pop: 0 10px 30px -10px rgb(15 23 42 / 0.25);
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px -12px rgb(0 0 0 / 0.28), 0 0 0 1px rgb(0 0 0 / 0.04);
   --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 :root {
   color-scheme: light;
-  --ua-canvas: oklch(98% 0.004 255);
-  --ua-surface: #ffffff;
+  --ua-canvas: #f6f5f2;
+  --ua-surface: #fdfdfc;
   --ua-surface-raised: #ffffff;
-  --ua-ink: oklch(19% 0.035 265);
-  --ua-ink-soft: oklch(26% 0.04 265);
-  --ua-brand: #2a78d6;
-  --ua-brand-soft: #cde2fb;
+  --ua-ink: #161614;
+  --ua-ink-soft: #2a2a27;
+  --ua-btn: #161614;
+  --ua-btn-fg: #fdfdfc;
+  --ua-accent: #17694a;
+  --ua-accent-soft: #e3efe8;
+  --ua-line: #e4e2dc;
+  /* Neutral warm grays instead of Tailwind's blue-tinted slate. */
+  --color-slate-50: oklch(98.5% 0.001 106.423);
+  --color-slate-100: oklch(97% 0.001 106.424);
+  --color-slate-200: oklch(92.3% 0.003 48.717);
+  --color-slate-300: oklch(86.9% 0.005 56.366);
+  --color-slate-400: oklch(70.9% 0.01 56.259);
+  --color-slate-500: oklch(55.3% 0.013 58.071);
+  --color-slate-600: oklch(44.4% 0.011 73.639);
+  --color-slate-700: oklch(37.4% 0.01 67.558);
+  --color-slate-800: oklch(26.8% 0.007 34.298);
+  --color-slate-900: oklch(21.6% 0.006 56.043);
+  --color-slate-950: oklch(14.7% 0.004 49.25);
 }
 
 :root.dark {
   color-scheme: dark;
-  --ua-canvas: oklch(15.5% 0.028 265);
-  --ua-surface: oklch(19.5% 0.032 265);
-  --ua-surface-raised: oklch(22.5% 0.035 265);
-  --ua-ink: oklch(12.5% 0.025 265);
-  --ua-ink-soft: oklch(21% 0.035 265);
-  --ua-brand: #3987e5;
-  --ua-brand-soft: color-mix(in oklab, #3987e5 22%, transparent);
-  --shadow-card: 0 0 0 1px rgb(255 255 255 / 0.02), 0 1px 2px rgb(0 0 0 / 0.4);
-  --shadow-pop: 0 10px 30px -10px rgb(0 0 0 / 0.6);
-  /* Tailwind palette re-stepped for dark surfaces: pale tints become translucent washes,
-     deep text shades become light ones, the slate scale is inverted. */
-  --color-blue-50: color-mix(in oklab, oklch(62.3% 0.214 259.815) 13%, transparent);
-  --color-blue-100: color-mix(in oklab, oklch(62.3% 0.214 259.815) 20%, transparent);
-  --color-blue-200: color-mix(in oklab, oklch(62.3% 0.214 259.815) 34%, transparent);
-  --color-blue-300: color-mix(in oklab, oklch(62.3% 0.214 259.815) 48%, transparent);
+  --ua-canvas: #121211;
+  --ua-surface: #181816;
+  --ua-surface-raised: #1f1f1d;
+  --ua-ink: #0b0b0a;
+  --ua-ink-soft: #232320;
+  --ua-btn: #efeee9;
+  --ua-btn-fg: #121211;
+  --ua-accent: #4cc38a;
+  --ua-accent-soft: color-mix(in oklab, #4cc38a 16%, transparent);
+  --ua-line: #2c2c29;
+  --shadow-pop: 0 10px 30px -12px rgb(0 0 0 / 0.7), 0 0 0 1px rgb(255 255 255 / 0.06);
+  /* Tailwind palette re-stepped for dark surfaces: tints become washes, deep text shades light ones,
+     the gray scale is inverted. */
+  --color-blue-50: color-mix(in oklab, oklch(62.3% 0.214 259.815) 12%, transparent);
+  --color-blue-100: color-mix(in oklab, oklch(62.3% 0.214 259.815) 18%, transparent);
+  --color-blue-200: color-mix(in oklab, oklch(62.3% 0.214 259.815) 30%, transparent);
+  --color-blue-300: color-mix(in oklab, oklch(62.3% 0.214 259.815) 45%, transparent);
   --color-blue-700: oklch(80.9% 0.105 251.813);
   --color-blue-800: oklch(88.2% 0.059 254.128);
   --color-blue-900: oklch(93.2% 0.032 255.585);
   --color-blue-950: oklch(97% 0.014 254.604);
-  --color-red-50: color-mix(in oklab, oklch(63.7% 0.237 25.331) 13%, transparent);
-  --color-red-100: color-mix(in oklab, oklch(63.7% 0.237 25.331) 20%, transparent);
-  --color-red-200: color-mix(in oklab, oklch(63.7% 0.237 25.331) 34%, transparent);
-  --color-red-300: color-mix(in oklab, oklch(63.7% 0.237 25.331) 48%, transparent);
+  --color-red-50: color-mix(in oklab, oklch(63.7% 0.237 25.331) 12%, transparent);
+  --color-red-100: color-mix(in oklab, oklch(63.7% 0.237 25.331) 18%, transparent);
+  --color-red-200: color-mix(in oklab, oklch(63.7% 0.237 25.331) 30%, transparent);
+  --color-red-300: color-mix(in oklab, oklch(63.7% 0.237 25.331) 45%, transparent);
   --color-red-700: oklch(80.8% 0.114 19.571);
   --color-red-800: oklch(88.5% 0.062 18.334);
   --color-red-900: oklch(93.6% 0.032 17.717);
   --color-red-950: oklch(97.1% 0.013 17.38);
-  --color-emerald-50: color-mix(in oklab, oklch(69.6% 0.17 162.48) 13%, transparent);
-  --color-emerald-100: color-mix(in oklab, oklch(69.6% 0.17 162.48) 20%, transparent);
-  --color-emerald-200: color-mix(in oklab, oklch(69.6% 0.17 162.48) 34%, transparent);
-  --color-emerald-300: color-mix(in oklab, oklch(69.6% 0.17 162.48) 48%, transparent);
+  --color-emerald-50: color-mix(in oklab, oklch(69.6% 0.17 162.48) 12%, transparent);
+  --color-emerald-100: color-mix(in oklab, oklch(69.6% 0.17 162.48) 18%, transparent);
+  --color-emerald-200: color-mix(in oklab, oklch(69.6% 0.17 162.48) 30%, transparent);
+  --color-emerald-300: color-mix(in oklab, oklch(69.6% 0.17 162.48) 45%, transparent);
   --color-emerald-700: oklch(84.5% 0.143 164.978);
   --color-emerald-800: oklch(90.5% 0.093 164.15);
   --color-emerald-900: oklch(95% 0.052 163.051);
   --color-emerald-950: oklch(97.9% 0.021 166.113);
-  --color-amber-50: color-mix(in oklab, oklch(76.9% 0.188 70.08) 13%, transparent);
-  --color-amber-100: color-mix(in oklab, oklch(76.9% 0.188 70.08) 20%, transparent);
-  --color-amber-200: color-mix(in oklab, oklch(76.9% 0.188 70.08) 34%, transparent);
-  --color-amber-300: color-mix(in oklab, oklch(76.9% 0.188 70.08) 48%, transparent);
+  --color-amber-50: color-mix(in oklab, oklch(76.9% 0.188 70.08) 12%, transparent);
+  --color-amber-100: color-mix(in oklab, oklch(76.9% 0.188 70.08) 18%, transparent);
+  --color-amber-200: color-mix(in oklab, oklch(76.9% 0.188 70.08) 30%, transparent);
+  --color-amber-300: color-mix(in oklab, oklch(76.9% 0.188 70.08) 45%, transparent);
   --color-amber-700: oklch(87.9% 0.169 91.605);
   --color-amber-800: oklch(92.4% 0.12 95.746);
   --color-amber-900: oklch(96.2% 0.059 95.617);
   --color-amber-950: oklch(98.7% 0.022 95.277);
-  --color-teal-50: color-mix(in oklab, oklch(70.4% 0.14 182.503) 13%, transparent);
-  --color-teal-100: color-mix(in oklab, oklch(70.4% 0.14 182.503) 20%, transparent);
-  --color-teal-200: color-mix(in oklab, oklch(70.4% 0.14 182.503) 34%, transparent);
-  --color-teal-300: color-mix(in oklab, oklch(70.4% 0.14 182.503) 48%, transparent);
+  --color-teal-50: color-mix(in oklab, oklch(70.4% 0.14 182.503) 12%, transparent);
+  --color-teal-100: color-mix(in oklab, oklch(70.4% 0.14 182.503) 18%, transparent);
+  --color-teal-200: color-mix(in oklab, oklch(70.4% 0.14 182.503) 30%, transparent);
+  --color-teal-300: color-mix(in oklab, oklch(70.4% 0.14 182.503) 45%, transparent);
   --color-teal-700: oklch(85.5% 0.138 181.071);
   --color-teal-800: oklch(91% 0.096 180.426);
   --color-teal-900: oklch(95.3% 0.051 180.801);
   --color-teal-950: oklch(98.4% 0.014 180.72);
-  --color-sky-50: color-mix(in oklab, oklch(68.5% 0.169 237.323) 13%, transparent);
-  --color-sky-100: color-mix(in oklab, oklch(68.5% 0.169 237.323) 20%, transparent);
-  --color-sky-200: color-mix(in oklab, oklch(68.5% 0.169 237.323) 34%, transparent);
-  --color-sky-300: color-mix(in oklab, oklch(68.5% 0.169 237.323) 48%, transparent);
+  --color-sky-50: color-mix(in oklab, oklch(68.5% 0.169 237.323) 12%, transparent);
+  --color-sky-100: color-mix(in oklab, oklch(68.5% 0.169 237.323) 18%, transparent);
+  --color-sky-200: color-mix(in oklab, oklch(68.5% 0.169 237.323) 30%, transparent);
+  --color-sky-300: color-mix(in oklab, oklch(68.5% 0.169 237.323) 45%, transparent);
   --color-sky-700: oklch(82.8% 0.111 230.318);
   --color-sky-800: oklch(90.1% 0.058 230.902);
   --color-sky-900: oklch(95.1% 0.026 236.824);
   --color-sky-950: oklch(97.7% 0.013 236.62);
-  --color-orange-50: color-mix(in oklab, oklch(70.5% 0.213 47.604) 13%, transparent);
-  --color-orange-100: color-mix(in oklab, oklch(70.5% 0.213 47.604) 20%, transparent);
-  --color-orange-200: color-mix(in oklab, oklch(70.5% 0.213 47.604) 34%, transparent);
-  --color-orange-300: color-mix(in oklab, oklch(70.5% 0.213 47.604) 48%, transparent);
+  --color-orange-50: color-mix(in oklab, oklch(70.5% 0.213 47.604) 12%, transparent);
+  --color-orange-100: color-mix(in oklab, oklch(70.5% 0.213 47.604) 18%, transparent);
+  --color-orange-200: color-mix(in oklab, oklch(70.5% 0.213 47.604) 30%, transparent);
+  --color-orange-300: color-mix(in oklab, oklch(70.5% 0.213 47.604) 45%, transparent);
   --color-orange-700: oklch(83.7% 0.128 66.29);
   --color-orange-800: oklch(90.1% 0.076 70.697);
   --color-orange-900: oklch(95.4% 0.038 75.164);
   --color-orange-950: oklch(98% 0.016 73.684);
-  --color-rose-50: color-mix(in oklab, oklch(64.5% 0.246 16.439) 13%, transparent);
-  --color-rose-100: color-mix(in oklab, oklch(64.5% 0.246 16.439) 20%, transparent);
-  --color-rose-200: color-mix(in oklab, oklch(64.5% 0.246 16.439) 34%, transparent);
-  --color-rose-300: color-mix(in oklab, oklch(64.5% 0.246 16.439) 48%, transparent);
+  --color-rose-50: color-mix(in oklab, oklch(64.5% 0.246 16.439) 12%, transparent);
+  --color-rose-100: color-mix(in oklab, oklch(64.5% 0.246 16.439) 18%, transparent);
+  --color-rose-200: color-mix(in oklab, oklch(64.5% 0.246 16.439) 30%, transparent);
+  --color-rose-300: color-mix(in oklab, oklch(64.5% 0.246 16.439) 45%, transparent);
   --color-rose-700: oklch(81% 0.117 11.638);
   --color-rose-800: oklch(89.2% 0.058 10.001);
   --color-rose-900: oklch(94.1% 0.03 12.58);
   --color-rose-950: oklch(96.9% 0.015 12.422);
-  --color-violet-50: color-mix(in oklab, oklch(60.6% 0.25 292.717) 13%, transparent);
-  --color-violet-100: color-mix(in oklab, oklch(60.6% 0.25 292.717) 20%, transparent);
-  --color-violet-200: color-mix(in oklab, oklch(60.6% 0.25 292.717) 34%, transparent);
-  --color-violet-300: color-mix(in oklab, oklch(60.6% 0.25 292.717) 48%, transparent);
+  --color-violet-50: color-mix(in oklab, oklch(60.6% 0.25 292.717) 12%, transparent);
+  --color-violet-100: color-mix(in oklab, oklch(60.6% 0.25 292.717) 18%, transparent);
+  --color-violet-200: color-mix(in oklab, oklch(60.6% 0.25 292.717) 30%, transparent);
+  --color-violet-300: color-mix(in oklab, oklch(60.6% 0.25 292.717) 45%, transparent);
   --color-violet-700: oklch(81.1% 0.111 293.571);
   --color-violet-800: oklch(89.4% 0.057 293.283);
   --color-violet-900: oklch(94.3% 0.029 294.588);
   --color-violet-950: oklch(96.9% 0.016 293.756);
-  --color-indigo-50: color-mix(in oklab, oklch(58.5% 0.233 277.117) 13%, transparent);
-  --color-indigo-100: color-mix(in oklab, oklch(58.5% 0.233 277.117) 20%, transparent);
-  --color-indigo-200: color-mix(in oklab, oklch(58.5% 0.233 277.117) 34%, transparent);
-  --color-indigo-300: color-mix(in oklab, oklch(58.5% 0.233 277.117) 48%, transparent);
+  --color-indigo-50: color-mix(in oklab, oklch(58.5% 0.233 277.117) 12%, transparent);
+  --color-indigo-100: color-mix(in oklab, oklch(58.5% 0.233 277.117) 18%, transparent);
+  --color-indigo-200: color-mix(in oklab, oklch(58.5% 0.233 277.117) 30%, transparent);
+  --color-indigo-300: color-mix(in oklab, oklch(58.5% 0.233 277.117) 45%, transparent);
   --color-indigo-700: oklch(78.5% 0.115 274.713);
   --color-indigo-800: oklch(87% 0.065 274.039);
   --color-indigo-900: oklch(93% 0.034 272.788);
   --color-indigo-950: oklch(96.2% 0.018 272.314);
-  --color-green-50: color-mix(in oklab, oklch(72.3% 0.219 149.579) 13%, transparent);
-  --color-green-100: color-mix(in oklab, oklch(72.3% 0.219 149.579) 20%, transparent);
-  --color-green-200: color-mix(in oklab, oklch(72.3% 0.219 149.579) 34%, transparent);
-  --color-green-300: color-mix(in oklab, oklch(72.3% 0.219 149.579) 48%, transparent);
+  --color-green-50: color-mix(in oklab, oklch(72.3% 0.219 149.579) 12%, transparent);
+  --color-green-100: color-mix(in oklab, oklch(72.3% 0.219 149.579) 18%, transparent);
+  --color-green-200: color-mix(in oklab, oklch(72.3% 0.219 149.579) 30%, transparent);
+  --color-green-300: color-mix(in oklab, oklch(72.3% 0.219 149.579) 45%, transparent);
   --color-green-700: oklch(87.1% 0.15 154.449);
   --color-green-800: oklch(92.5% 0.084 155.995);
   --color-green-900: oklch(96.2% 0.044 156.743);
   --color-green-950: oklch(98.2% 0.018 155.826);
-  --color-yellow-50: color-mix(in oklab, oklch(79.5% 0.184 86.047) 13%, transparent);
-  --color-yellow-100: color-mix(in oklab, oklch(79.5% 0.184 86.047) 20%, transparent);
-  --color-yellow-200: color-mix(in oklab, oklch(79.5% 0.184 86.047) 34%, transparent);
-  --color-yellow-300: color-mix(in oklab, oklch(79.5% 0.184 86.047) 48%, transparent);
+  --color-yellow-50: color-mix(in oklab, oklch(79.5% 0.184 86.047) 12%, transparent);
+  --color-yellow-100: color-mix(in oklab, oklch(79.5% 0.184 86.047) 18%, transparent);
+  --color-yellow-200: color-mix(in oklab, oklch(79.5% 0.184 86.047) 30%, transparent);
+  --color-yellow-300: color-mix(in oklab, oklch(79.5% 0.184 86.047) 45%, transparent);
   --color-yellow-700: oklch(90.5% 0.182 98.111);
   --color-yellow-800: oklch(94.5% 0.129 101.54);
   --color-yellow-900: oklch(97.3% 0.071 103.193);
   --color-yellow-950: oklch(98.7% 0.026 102.212);
-  --color-cyan-50: color-mix(in oklab, oklch(71.5% 0.143 215.221) 13%, transparent);
-  --color-cyan-100: color-mix(in oklab, oklch(71.5% 0.143 215.221) 20%, transparent);
-  --color-cyan-200: color-mix(in oklab, oklch(71.5% 0.143 215.221) 34%, transparent);
-  --color-cyan-300: color-mix(in oklab, oklch(71.5% 0.143 215.221) 48%, transparent);
+  --color-cyan-50: color-mix(in oklab, oklch(71.5% 0.143 215.221) 12%, transparent);
+  --color-cyan-100: color-mix(in oklab, oklch(71.5% 0.143 215.221) 18%, transparent);
+  --color-cyan-200: color-mix(in oklab, oklch(71.5% 0.143 215.221) 30%, transparent);
+  --color-cyan-300: color-mix(in oklab, oklch(71.5% 0.143 215.221) 45%, transparent);
   --color-cyan-700: oklch(86.5% 0.127 207.078);
   --color-cyan-800: oklch(91.7% 0.08 205.041);
   --color-cyan-900: oklch(95.6% 0.045 203.388);
   --color-cyan-950: oklch(98.4% 0.019 200.873);
-  --color-purple-50: color-mix(in oklab, oklch(62.7% 0.265 303.9) 13%, transparent);
-  --color-purple-100: color-mix(in oklab, oklch(62.7% 0.265 303.9) 20%, transparent);
-  --color-purple-200: color-mix(in oklab, oklch(62.7% 0.265 303.9) 34%, transparent);
-  --color-purple-300: color-mix(in oklab, oklch(62.7% 0.265 303.9) 48%, transparent);
+  --color-purple-50: color-mix(in oklab, oklch(62.7% 0.265 303.9) 12%, transparent);
+  --color-purple-100: color-mix(in oklab, oklch(62.7% 0.265 303.9) 18%, transparent);
+  --color-purple-200: color-mix(in oklab, oklch(62.7% 0.265 303.9) 30%, transparent);
+  --color-purple-300: color-mix(in oklab, oklch(62.7% 0.265 303.9) 45%, transparent);
   --color-purple-700: oklch(82.7% 0.119 306.383);
   --color-purple-800: oklch(90.2% 0.063 306.703);
   --color-purple-900: oklch(94.6% 0.033 307.174);
   --color-purple-950: oklch(97.7% 0.014 308.299);
-  --color-slate-50: oklch(24.5% 0.036 264);
-  --color-slate-100: oklch(27.5% 0.038 264);
-  --color-slate-200: oklch(31.5% 0.04 263);
-  --color-slate-300: oklch(37.2% 0.044 257.287);
-  --color-slate-400: oklch(55.4% 0.046 257.417);
-  --color-slate-500: oklch(70.4% 0.04 256.788);
-  --color-slate-600: oklch(86.9% 0.022 252.894);
-  --color-slate-700: oklch(92.9% 0.013 255.508);
-  --color-slate-800: oklch(96.8% 0.007 247.896);
-  --color-slate-900: oklch(98.4% 0.003 247.858);
+  --color-slate-50: oklch(24% 0.004 75);
+  --color-slate-100: oklch(26.5% 0.004 75);
+  --color-slate-200: oklch(30.5% 0.005 75);
+  --color-slate-300: oklch(37.4% 0.01 67.558);
+  --color-slate-400: oklch(55.3% 0.013 58.071);
+  --color-slate-500: oklch(70.9% 0.01 56.259);
+  --color-slate-600: oklch(86.9% 0.005 56.366);
+  --color-slate-700: oklch(92.3% 0.003 48.717);
+  --color-slate-800: oklch(97% 0.001 106.424);
+  --color-slate-900: oklch(98.5% 0.001 106.423);
   --color-slate-950: #fff;
 }
 
@@ -182,23 +208,21 @@
   html {
     -webkit-text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
-    font-feature-settings: "cv11", "ss01";
   }
   body {
     background: var(--ua-canvas);
   }
-  /* Numbers line up in tables, counters and badges. */
   .font-mono,
   td,
   .tabular {
     font-variant-numeric: tabular-nums;
   }
   :focus-visible {
-    outline: 2px solid var(--ua-brand);
+    outline: 2px solid var(--ua-accent);
     outline-offset: 2px;
   }
   ::selection {
-    background: var(--ua-brand-soft);
+    background: var(--ua-accent-soft);
   }
   ::-webkit-scrollbar {
     width: 8px;
@@ -211,10 +235,6 @@
     background: var(--color-slate-300);
     border-radius: 4px;
   }
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--color-slate-400);
-  }
-  /* iOS zooms into inputs below 16px; keep form controls at 16px on touch devices. */
   @media (pointer: coarse) {
     input:not([type='checkbox']):not([type='radio']),
     select,
@@ -229,7 +249,16 @@
   }
   input[type='checkbox'],
   input[type='radio'] {
-    accent-color: var(--ua-brand);
+    accent-color: var(--ua-btn);
+  }
+}
+
+/* Primary action: ink on light, paper on dark. Overrides the old blue button classes. */
+@utility btn-primary {
+  background-color: var(--ua-btn) !important;
+  color: var(--ua-btn-fg) !important;
+  &:hover:not(:disabled) {
+    opacity: 0.88;
   }
 }
 
@@ -240,17 +269,6 @@
   }
 }
 
-/* Subtle entrance for page content and cards; disabled for reduced motion. */
-@keyframes ua-rise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
 @keyframes ua-fade {
   from {
     opacity: 0;
@@ -272,8 +290,18 @@
     transform: none;
   }
 }
+@keyframes ua-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
 @utility animate-rise {
-  animation: ua-rise 320ms var(--ease-out-soft) both;
+  animation: ua-rise 220ms var(--ease-out-soft) both;
 }
 @media (prefers-reduced-motion: reduce) {
   *,

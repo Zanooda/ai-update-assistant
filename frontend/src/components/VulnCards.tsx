@@ -54,7 +54,7 @@ function FixStatus({ v }: { v: Vulnerability }) {
   ) : (
     <span className="inline-flex flex-wrap items-center gap-2">
       <span className="font-mono text-slate-600 break-all">{v.installed_version}</span>
-      <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-600 border border-slate-200">
+      <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-600 border border-line">
         No fix available
       </span>
     </span>
@@ -124,7 +124,7 @@ export function VulnCard({
               )}
               {v.k8s_pod && <span className="font-mono text-slate-700 break-all">{v.k8s_pod}</span>}
               {extra > 0 && (
-                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px]">
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-line text-[10px]">
                   +{extra}
                 </span>
               )}

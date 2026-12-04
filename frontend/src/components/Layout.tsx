@@ -38,30 +38,26 @@ const groups = ['Overview', 'Operate', 'Admin'];
 // Shown in the phone bottom bar; the rest lives in the drawer.
 const bottomNav = navItems.slice(0, 4);
 
-function Brand({ onDark = false }: { onDark?: boolean }) {
+function Brand() {
   return (
-    <div className="flex items-center gap-3 min-w-0">
-      <div className="w-9 h-9 shrink-0 rounded-xl bg-gradient-to-br from-[#3987e5] to-[#1c5cab] shadow-[0_4px_14px_-4px_rgb(57_135_229/0.7)] flex items-center justify-center">
-        <Activity className="w-5 h-5 text-white" strokeWidth={2.25} />
+    <div className="flex items-center gap-2.5 min-w-0">
+      <div className="w-7 h-7 shrink-0 rounded-md btn-primary flex items-center justify-center">
+        <Activity className="w-4 h-4" strokeWidth={2.25} />
       </div>
-      <div className="min-w-0">
-        <div className={`font-semibold text-[15px] tracking-tight truncate ${onDark ? 'text-white' : 'text-slate-900'}`}>
-          Update Assistant
-        </div>
-        <div className={`text-[11px] truncate ${onDark ? 'text-white/55' : 'text-slate-500'}`}>CVE & Patch Ops</div>
+      <div className="min-w-0 leading-tight">
+        <div className="font-semibold text-sm text-slate-900 truncate">Update Assistant</div>
+        <div className="text-[11px] text-slate-500 truncate">CVE & patch ops</div>
       </div>
     </div>
   );
 }
 
-/** Navigation on the dark sidebar / drawer surface (same look in light and dark mode). */
 function NavList({ onNavigate }: { onNavigate?: () => void }) {
   return (
-    <nav className="flex-1 min-h-0 px-3 py-4 space-y-5 overflow-y-auto" aria-label="Main">
-      {groups.map((g) => (
-        <div key={g}>
-          <div className="px-3 mb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-white/35">{g}</div>
-          <div className="space-y-0.5">
+    <nav className="flex-1 min-h-0 px-2.5 py-3 space-y-4 overflow-y-auto" aria-label="Main">
+      {groups.map((g, gi) => (
+        <div key={g} className={gi ? 'pt-3 border-t border-line' : ''}>
+          <div className="space-y-px">
             {navItems
               .filter((n) => n.group === g)
               .map(({ to, label, icon: Icon, end }) => (
@@ -71,20 +67,16 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
                   end={end}
                   onClick={onNavigate}
                   className={({ isActive }) =>
-                    `group relative flex items-center gap-3 px-3 py-3 lg:py-2 rounded-lg text-sm font-medium transition-colors duration-150 ${
-                      isActive ? 'bg-white/10 text-white' : 'text-white/65 hover:text-white hover:bg-white/5'
+                    `flex items-center gap-2.5 px-2.5 py-2.5 lg:py-1.5 rounded-md text-[13px] transition-colors duration-100 ${
+                      isActive
+                        ? 'bg-slate-100 text-slate-900 font-medium'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'
                     }`
                   }
                 >
                   {({ isActive }) => (
                     <>
-                      <span
-                        className={`absolute left-0 top-1/2 -translate-y-1/2 h-5 w-[3px] rounded-r-full bg-[#3987e5] transition-opacity duration-200 ${
-                          isActive ? 'opacity-100' : 'opacity-0'
-                        }`}
-                        aria-hidden
-                      />
-                      <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#6da7ec]' : ''}`} />
+                      <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-brand' : 'text-slate-400'}`} strokeWidth={1.75} />
                       {label}
                     </>
                   )}
@@ -106,7 +98,7 @@ const themeOptions: { value: ThemeChoice; label: string; icon: typeof Sun }[] = 
 function ThemeSwitch() {
   const { choice, setChoice } = useTheme();
   return (
-    <div role="radiogroup" aria-label="Color theme" className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-white/5 border border-white/10">
+    <div role="radiogroup" aria-label="Color theme" className="inline-flex rounded-md border border-line p-0.5">
       {themeOptions.map(({ value, label, icon: Icon }) => (
         <button
           key={value}
@@ -115,11 +107,11 @@ function ThemeSwitch() {
           aria-label={label}
           title={label}
           onClick={() => setChoice(value)}
-          className={`min-h-9 lg:min-h-7 rounded-md flex items-center justify-center transition-colors ${
-            choice === value ? 'bg-white/15 text-white' : 'text-white/50 hover:text-white'
+          className={`w-9 h-8 lg:w-7 lg:h-6 rounded-[4px] flex items-center justify-center transition-colors ${
+            choice === value ? 'bg-slate-100 text-slate-900' : 'text-slate-400 hover:text-slate-700'
           }`}
         >
-          <Icon className="w-3.5 h-3.5" />
+          <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
         </button>
       ))}
     </div>
@@ -128,25 +120,20 @@ function ThemeSwitch() {
 
 function UserFooter({ user, onLogout }: LayoutProps) {
   return (
-    <div className="shrink-0 p-3 border-t border-white/10 space-y-3">
-      <ThemeSwitch />
-      <div className="flex items-center gap-3 px-1">
-        <div className="w-8 h-8 rounded-full bg-white/10 text-white/80 text-xs font-semibold flex items-center justify-center uppercase shrink-0">
-          {user.username.slice(0, 2)}
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium text-white truncate">{user.username}</div>
-          <div className="text-[10px] text-white/45 uppercase tracking-wide">{user.role}</div>
-        </div>
-        <button
-          onClick={onLogout}
-          title="Sign out"
-          aria-label="Sign out"
-          className="p-2.5 rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition-colors"
-        >
-          <LogOut className="w-4 h-4" />
-        </button>
+    <div className="shrink-0 px-3 py-3 border-t border-line flex items-center gap-2">
+      <div className="min-w-0 flex-1 pl-1">
+        <div className="text-xs font-medium text-slate-800 truncate">{user.username}</div>
+        <div className="text-[11px] text-slate-500">{user.role}</div>
       </div>
+      <ThemeSwitch />
+      <button
+        onClick={onLogout}
+        title="Sign out"
+        aria-label="Sign out"
+        className="p-2.5 lg:p-1.5 rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+      >
+        <LogOut className="w-4 h-4" strokeWidth={1.75} />
+      </button>
     </div>
   );
 }
@@ -172,16 +159,16 @@ export function Layout({ user, onLogout }: LayoutProps) {
   return (
     <div className="min-h-dvh lg:flex bg-canvas text-slate-900">
       {/* Desktop sidebar */}
-      <aside className="hidden lg:flex w-60 shrink-0 bg-ink flex-col sticky top-0 h-dvh">
-        <div className="px-5 py-4">
-          <Brand onDark />
+      <aside className="hidden lg:flex w-56 shrink-0 bg-surface border-r border-line flex-col sticky top-0 h-dvh">
+        <div className="px-4 h-14 flex items-center border-b border-line">
+          <Brand />
         </div>
         <NavList />
         <UserFooter user={user} onLogout={onLogout} />
       </aside>
 
       {/* Mobile / tablet top bar */}
-      <header className="lg:hidden sticky top-0 z-40 bg-surface border-b border-slate-200 pt-[env(safe-area-inset-top)]">
+      <header className="lg:hidden sticky top-0 z-40 bg-surface border-b border-line pt-[env(safe-area-inset-top)]">
         <div className="h-14 flex items-center justify-between gap-3 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))]">
           <Brand />
           <button
@@ -204,14 +191,14 @@ export function Layout({ user, onLogout }: LayoutProps) {
             role="dialog"
             aria-modal="true"
             aria-label="Menu"
-            className="absolute right-0 top-0 bottom-0 w-[min(20rem,85vw)] bg-ink shadow-pop flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)] animate-[ua-slide-in_280ms_var(--ease-out-soft)_both]"
+            className="absolute right-0 top-0 bottom-0 w-[min(20rem,85vw)] bg-surface border-l border-line shadow-pop flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)] animate-[ua-slide-in_280ms_var(--ease-out-soft)_both]"
           >
-            <div className="h-14 shrink-0 px-4 flex items-center justify-between border-b border-white/10">
-              <Brand onDark />
+            <div className="h-14 shrink-0 px-4 flex items-center justify-between border-b border-line">
+              <Brand />
               <button
                 onClick={() => setDrawerOpen(false)}
                 aria-label="Close menu"
-                className="p-3 -m-1 rounded-lg text-white/60 hover:bg-white/10"
+                className="p-3 -m-1 rounded-md text-slate-500 hover:bg-slate-100"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -233,7 +220,7 @@ export function Layout({ user, onLogout }: LayoutProps) {
 
       {/* Phone bottom bar (tablets and the unfolded Duo use the top bar + drawer) */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-slate-200 pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-line pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
         aria-label="Primary"
       >
         <div className="grid grid-cols-4">
@@ -244,7 +231,7 @@ export function Layout({ user, onLogout }: LayoutProps) {
               end={end}
               className={({ isActive }) =>
                 `flex flex-col items-center justify-center gap-1 min-h-14 py-2 text-[11px] font-medium transition-colors ${
-                  isActive ? 'text-brand' : 'text-slate-500 active:text-slate-900'
+                  isActive ? 'text-slate-900' : 'text-slate-400 active:text-slate-900'
                 }`
               }
             >

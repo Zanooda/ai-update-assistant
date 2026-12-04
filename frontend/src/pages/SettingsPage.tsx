@@ -310,7 +310,7 @@ export function SettingsPage() {
 
       <form onSubmit={handleSave} className="space-y-6">
         {/* AI Provider */}
-        <div className="p-6 rounded-xl bg-surface border border-slate-200 shadow-card space-y-4">
+        <div className="p-6 rounded-xl bg-surface border border-line shadow-card space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Bot className="w-4 h-4 text-blue-600" />
@@ -393,7 +393,7 @@ export function SettingsPage() {
         </div>
 
         {/* Hybrid CVE Scanners */}
-        <div className="p-6 rounded-xl bg-surface border border-slate-200 shadow-card space-y-4">
+        <div className="p-6 rounded-xl bg-surface border border-line shadow-card space-y-4">
           <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
             <Shield className="w-4 h-4 text-emerald-600" />
             Hybrid CVE Scanner Configuration
@@ -423,7 +423,7 @@ export function SettingsPage() {
         </div>
 
         {/* Periodic Inventory & CVE Scanning */}
-        <div className="p-6 rounded-xl bg-surface border border-slate-200 shadow-card space-y-4">
+        <div className="p-6 rounded-xl bg-surface border border-line shadow-card space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Clock className="w-4 h-4 text-blue-600" />
@@ -472,7 +472,7 @@ export function SettingsPage() {
             </div>
           </div>
 
-          <div className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap gap-x-4 gap-y-1">
+          <div className="text-[11px] text-slate-500 bg-slate-50 border border-line rounded-lg px-3 py-2 flex flex-wrap gap-x-4 gap-y-1">
             <span>
               Last sweep:{' '}
               <strong className="text-slate-700">
@@ -500,7 +500,7 @@ export function SettingsPage() {
         </div>
 
         {/* Telegram Interactive Bot */}
-        <div className="p-6 rounded-xl bg-surface border border-slate-200 shadow-card space-y-4">
+        <div className="p-6 rounded-xl bg-surface border border-line shadow-card space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <MessageCircle className="w-4 h-4 text-sky-600" />
@@ -583,7 +583,7 @@ export function SettingsPage() {
         </div>
 
         {/* Default Autonomy */}
-        <div className="p-6 rounded-xl bg-surface border border-slate-200 shadow-card space-y-3">
+        <div className="p-6 rounded-xl bg-surface border border-line shadow-card space-y-3">
           <h2 className="text-sm font-semibold text-slate-900">Default AI Autonomy Policy</h2>
           <select
             value={defaultAutonomy}
@@ -600,7 +600,7 @@ export function SettingsPage() {
           <button
             type="submit"
             disabled={saving}
-            className="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-2"
+            className="px-5 py-2.5 rounded-lg btn-primary text-xs font-semibold text-white flex items-center gap-2"
           >
             <Save className="w-4 h-4" />
             {saving ? 'Saving...' : 'Save Settings'}
@@ -610,7 +610,7 @@ export function SettingsPage() {
       </form>
 
       {/* Encrypted Configuration Backup & Restore */}
-      <div className="p-6 rounded-xl bg-surface border border-slate-200 shadow-card space-y-5">
+      <div className="p-6 rounded-xl bg-surface border border-line shadow-card space-y-5">
         <div>
           <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
             <Lock className="w-4 h-4 text-teal-600" />
@@ -625,7 +625,7 @@ export function SettingsPage() {
           {/* Export */}
           <form
             onSubmit={handleExportBackup}
-            className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 flex flex-col justify-between"
+            className="p-4 rounded-xl bg-slate-50 border border-line space-y-3 flex flex-col justify-between"
           >
             <div className="space-y-3">
               <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
@@ -668,7 +668,7 @@ export function SettingsPage() {
             <button
               type="submit"
               disabled={exporting || exportPass.length < 8}
-              className="w-full px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+              className="w-full px-4 py-2 rounded-lg btn-primary disabled:opacity-50 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
               {exporting ? 'Encrypting & Exporting...' : 'Download Encrypted Backup'}
@@ -678,7 +678,7 @@ export function SettingsPage() {
           {/* Restore */}
           <form
             onSubmit={handleRestoreBackup}
-            className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 flex flex-col justify-between"
+            className="p-4 rounded-xl bg-slate-50 border border-line space-y-3 flex flex-col justify-between"
           >
             <div className="space-y-3">
               <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
@@ -753,7 +753,7 @@ export function SettingsPage() {
       {/* Account Security — Change Password */}
       <form
         onSubmit={handleChangePassword}
-        className="p-6 rounded-xl bg-surface border border-slate-200 shadow-card space-y-4"
+        className="p-6 rounded-xl bg-surface border border-line shadow-card space-y-4"
       >
         <div>
           <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">

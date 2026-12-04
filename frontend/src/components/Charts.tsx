@@ -147,7 +147,7 @@ export function SeverityTrendChart({ data, height = 240 }: { data: TrendPoint[];
       )}
       {hp && (
         <div
-          className="pointer-events-none absolute top-1 z-10 min-w-40 rounded-lg border border-slate-200 bg-surface-raised px-3 py-2 text-xs shadow-pop"
+          className="pointer-events-none absolute top-1 z-10 min-w-40 rounded-lg border border-line bg-surface-raised px-3 py-2 text-xs shadow-pop"
           style={{
             left: Math.min(Math.max(x(hover!) + 12, 0), Math.max(0, width - 176)),
           }}
@@ -164,7 +164,7 @@ export function SeverityTrendChart({ data, height = 240 }: { data: TrendPoint[];
               <span className="font-mono text-slate-900">{fmt.format(hp[s.key])}</span>
             </div>
           ))}
-          <div className="mt-1 pt-1 border-t border-slate-200 flex justify-between text-slate-600">
+          <div className="mt-1 pt-1 border-t border-line flex justify-between text-slate-600">
             <span>Total</span>
             <span className="font-mono font-semibold text-slate-900">{fmt.format(hTotal)}</span>
           </div>

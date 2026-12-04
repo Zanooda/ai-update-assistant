@@ -99,7 +99,7 @@ export function ColumnResizeHandle({
       title="Drag to resize column (double-click to reset)"
       className="absolute top-0 right-0 bottom-0 w-2 cursor-col-resize select-none group flex items-center justify-end pr-[1px] z-10"
     >
-      <span className="w-[2px] h-4 rounded-full bg-slate-200 group-hover:bg-blue-500 group-active:bg-blue-600 transition-colors" />
+      <span className="w-[2px] h-4 rounded-full bg-slate-200 group-hover:bg-slate-500 group-active:bg-slate-700 transition-colors" />
     </div>
   );
 }

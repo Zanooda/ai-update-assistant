@@ -13,25 +13,29 @@ export function SeverityBadge({ severity }: { severity: string }) {
   const s = (severity || 'UNKNOWN').toUpperCase();
   const strong = s === 'CRITICAL' || s === 'HIGH';
   return (
-    <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold tracking-wide border ${
-        strong ? 'bg-slate-50 border-slate-200 text-slate-900' : 'bg-transparent border-slate-200 text-slate-600'
-      }`}
-    >
-      <span className="w-2 h-2 rounded-full shrink-0" style={{ background: SEV_DOT[s] || 'var(--color-slate-400)' }} aria-hidden />
-      {s}
+    <span className={`inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wide ${strong ? 'text-slate-900' : 'text-slate-500'}`}>
+      <span className="w-2 h-2 rounded-sm shrink-0" style={{ background: SEV_DOT[s] || 'var(--color-slate-400)' }} aria-hidden />
+      {s.toLowerCase()}
     </span>
   );
 }
 
 type Tone = 'good' | 'bad' | 'warn' | 'busy' | 'info' | 'muted';
-const TONES: Record<Tone, string> = {
-  good: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  bad: 'bg-red-50 text-red-700 border-red-200',
-  warn: 'bg-amber-50 text-amber-800 border-amber-200',
-  busy: 'bg-blue-50 text-blue-700 border-blue-200',
-  info: 'bg-sky-50 text-sky-700 border-sky-200',
-  muted: 'bg-slate-100 text-slate-600 border-slate-200',
+const DOT: Record<Tone, string> = {
+  good: 'bg-emerald-600',
+  bad: 'bg-red-600',
+  warn: 'bg-amber-500',
+  busy: 'bg-sky-600',
+  info: 'bg-sky-600',
+  muted: 'bg-slate-400',
+};
+const TEXT: Record<Tone, string> = {
+  good: 'text-slate-700',
+  bad: 'text-red-700',
+  warn: 'text-amber-800',
+  busy: 'text-slate-700',
+  info: 'text-slate-700',
+  muted: 'text-slate-500',
 };
 const STATUS_TONE: Record<string, Tone> = {
   online: 'good', completed: 'good', created: 'good', resolved: 'good',
@@ -45,8 +49,8 @@ const PULSE = new Set(['awaiting_approval', 'awaiting_plan_approval', 'troublesh
 export function StatusBadge({ status }: { status: string }) {
   const tone = STATUS_TONE[status] || 'muted';
   return (
-    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium border whitespace-nowrap ${TONES[tone]}`}>
-      <span className={`w-1.5 h-1.5 rounded-full bg-current ${PULSE.has(status) ? 'animate-pulse' : 'opacity-70'}`} aria-hidden />
+    <span className={`inline-flex items-center gap-1.5 text-xs whitespace-nowrap ${TEXT[tone]}`}>
+      <span className={`w-1.5 h-1.5 rounded-full ${DOT[tone]} ${PULSE.has(status) ? 'animate-pulse' : ''}`} aria-hidden />
       {status.replace(/_/g, ' ')}
     </span>
   );
@@ -73,7 +77,7 @@ export function JumphostChainPill({ chain, targetLabel }: { chain: JumphostNode[
     return <span className="text-xs text-slate-400">Direct</span>;
   }
   return (
-    <div className="inline-flex flex-wrap items-center gap-1 text-xs bg-slate-100 border border-slate-200 rounded-md px-2 py-0.5 text-slate-700">
+    <div className="inline-flex flex-wrap items-center gap-1 text-xs bg-slate-100 border border-line rounded-md px-2 py-0.5 text-slate-700">
       {chain.map((hop, idx) => (
         <span key={hop.id} className="inline-flex items-center gap-1">
           <span className="text-teal-700 font-medium">{hop.name}</span>
