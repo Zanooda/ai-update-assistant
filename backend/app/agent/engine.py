@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import difflib
 import json
+import logging
 import re
 import time
 from typing import Any
@@ -23,8 +24,10 @@ from app.agent.web_docs import fetch_vendor_docs, search_vendor_docs
 from app.backups.base import BackupRegistry, execute_backups
 from app.connectors.base import ConnectorRegistry
 from app.core.config import Settings, get_settings
-from app.core.database import get_session_factory
+from app.core.database import get_session_factory, run_with_sqlite_retry
 from app.core.vault import CredentialVault
+
+logger = logging.getLogger(__name__)
 from app.models.models import (
     AppSetting,
     BackupRecord,
@@ -303,6 +306,8 @@ class AIUpgradeRunner:
             if not target:
                 await self._fail_job(db, job, "Target not found")
                 return
+            target_name = target.name
+            target_id = target.id
 
             try:
                 connector = ConnectorRegistry.create(target, db, self.vault)
@@ -384,8 +389,7 @@ class AIUpgradeRunner:
                     if self.handle.aborted or plan_md is None:
                         await self._cancel_job(db, job, target.name, "Aborted by operator")
                         return
-                    job.plan_markdown = plan_md
-                    await db.commit()
+                    await self._commit_job_fields(db, job, plan_markdown=plan_md)
                     await self.hub.emit_event(db, job.id, "plan", {"plan_markdown": plan_md})
 
                     # --- PHASE 2: PLAN APPROVAL GATE ---
@@ -454,13 +458,17 @@ class AIUpgradeRunner:
                         )
 
                 # --- PHASE 4: AI UPGRADE & INTERACTIVE TROUBLESHOOTING LOOP ---
-                job.error_message = None
-                job.finished_at = None
-                await self._set_status(
+                await self._commit_job_fields(db, job, error_message=None, finished_at=None, status="upgrading")
+                await self.hub.emit_event(
                     db,
-                    job,
-                    "upgrading",
-                    "Resuming upgrade from previous checkpoint..." if self.resume_mode else "Executing upgrade plan with AI remediation agent...",
+                    job.id,
+                    "status_change",
+                    {
+                        "status": "upgrading",
+                        "message": "Resuming upgrade from previous checkpoint..."
+                        if self.resume_mode
+                        else "Executing upgrade plan with AI remediation agent...",
+                    },
                 )
 
                 prior_context = ""
@@ -676,8 +684,7 @@ class AIUpgradeRunner:
                             "resolved_cves": resolved_cves[:200],
                             "file_diffs": self._file_diffs[:30],
                         }
-                        job.diff_summary_json = diff_summary
-                        await db.commit()
+                        await self._commit_job_fields(db, job, diff_summary_json=diff_summary)
                         await self.hub.emit_event(db, job.id, "diff_summary", diff_summary)
 
                         await self.hub.emit_event(
@@ -694,6 +701,8 @@ class AIUpgradeRunner:
                             },
                         )
                     except Exception as ver_exc:
+                        if not db.is_active:
+                            await db.rollback()
                         await self.hub.emit_event(
                             db,
                             job.id,
@@ -701,11 +710,14 @@ class AIUpgradeRunner:
                             {"message": f"Post-upgrade re-scan warning: {ver_exc}"},
                         )
 
-                job.status = final_status
-                job.summary = final_summary
-                job.pending_action_json = None
-                job.finished_at = datetime.now(timezone.utc)
-                await db.commit()
+                await self._commit_job_fields(
+                    db,
+                    job,
+                    status=final_status,
+                    summary=final_summary,
+                    pending_action_json=None,
+                    finished_at=datetime.now(timezone.utc),
+                )
                 await self.hub.emit_event(
                     db,
                     job.id,
@@ -723,7 +735,8 @@ class AIUpgradeRunner:
                     },
                 )
             except Exception as exc:
-                await self._fail_job(db, job, f"Upgrade engine error: {exc}", target_name=target.name)
+                logger.exception("Upgrade job %s failed with unhandled error", self.job_id)
+                await self._fail_job(db, job, f"Upgrade engine error: {exc}", target_name=target_name)
 
     async def _build_resume_history(self, db: AsyncSession, job_id: str) -> str:
         """Build a concise summary of previously executed commands/messages for clean job resume."""
@@ -1253,9 +1266,7 @@ class AIUpgradeRunner:
         self.handle.approval_event.clear()
         self.handle.awaiting_approval = True
 
-        job.status = status_name
-        job.pending_action_json = action_payload
-        await db.commit()
+        await self._commit_job_fields(db, job, status=status_name, pending_action_json=action_payload)
         await self.hub.emit_event(db, job.id, "approval_request", action_payload)
         await self.hub.emit_event(db, job.id, "status_change", {"status": status_name, "pending_action": action_payload})
         await self._notify(
@@ -1274,8 +1285,7 @@ class AIUpgradeRunner:
             self.handle.awaiting_approval = False
         decision = self.handle.approval_decision or ApprovalDecision(approved=False, feedback="Cancelled")
 
-        job.pending_action_json = None
-        await db.commit()
+        await self._commit_job_fields(db, job, pending_action_json=None)
         await self.hub.emit_event(
             db,
             job.id,
@@ -1328,61 +1338,102 @@ class AIUpgradeRunner:
     async def _perform_rollback(self, db: AsyncSession, job: UpgradeJob, target: Target, backup_id: str) -> None:
         await self._set_status(db, job, "rolling_back", f"Rolling back using backup {backup_id}...")
         outcome = await self._restore_single_backup(db, job, target, backup_id)
-        job.status = "rolled_back" if outcome.get("ok") else "failed"
-        job.summary = str(outcome.get("message") or "Rollback completed")
-        job.pending_action_json = None
-        job.finished_at = datetime.now(timezone.utc)
-        await db.commit()
+        new_status = "rolled_back" if outcome.get("ok") else "failed"
+        new_summary = str(outcome.get("message") or "Rollback completed")
+        await self._commit_job_fields(
+            db,
+            job,
+            status=new_status,
+            summary=new_summary,
+            pending_action_json=None,
+            finished_at=datetime.now(timezone.utc),
+        )
         await self.hub.emit_event(db, job.id, "status_change", {"status": job.status, "message": job.summary})
 
     async def _replace_inventory(self, db: AsyncSession, target: Target, inv: Any) -> None:
-        old_res = await db.execute(select(SoftwareItem).where(SoftwareItem.target_id == target.id))
-        for old in old_res.scalars().all():
-            await db.delete(old)
-        await db.flush()
-        now = datetime.now(timezone.utc)
-        for item in inv.items:
-            db.add(
-                SoftwareItem(
-                    target_id=target.id,
-                    name=item.name,
-                    version=item.version,
-                    available_version=item.available_version,
-                    ecosystem=item.ecosystem,
-                    source_type=item.source_type,
-                    metadata_json=item.metadata,
-                    discovered_at=now,
+        async def _write() -> None:
+            old_res = await db.execute(select(SoftwareItem).where(SoftwareItem.target_id == target.id))
+            for old in old_res.scalars().all():
+                await db.delete(old)
+            await db.flush()
+            now = datetime.now(timezone.utc)
+            for item in inv.items:
+                db.add(
+                    SoftwareItem(
+                        target_id=target.id,
+                        name=item.name,
+                        version=item.version,
+                        available_version=item.available_version,
+                        ecosystem=item.ecosystem,
+                        source_type=item.source_type,
+                        metadata_json=item.metadata,
+                        discovered_at=now,
+                    )
                 )
-            )
-        target.os_info_json = inv.os_info
-        target.last_seen_at = now
-        target.status = "online"
-        await db.commit()
+            t_row = await self._get_target(db, target.id) or target
+            t_row.os_info_json = inv.os_info
+            t_row.last_seen_at = now
+            t_row.status = "online"
+            await db.commit()
+
+        await run_with_sqlite_retry(db, _write)
+
+    async def _commit_job_fields(self, db: AsyncSession, job: UpgradeJob, **fields: Any) -> None:
+        async def _write() -> None:
+            row = await self._get_job(db)
+            target_row = row or job
+            for key, val in fields.items():
+                setattr(target_row, key, val)
+                setattr(job, key, val)
+            await db.commit()
+
+        await run_with_sqlite_retry(db, _write)
 
     async def _set_status(self, db: AsyncSession, job: UpgradeJob, status: str, message: str) -> None:
-        job.status = status
-        await db.commit()
+        await self._commit_job_fields(db, job, status=status)
         await self.hub.emit_event(db, job.id, "status_change", {"status": status, "message": message})
 
     async def _fail_job(self, db: AsyncSession, job: UpgradeJob, error: str, target_name: str = "") -> None:
-        job.status = "failed"
-        job.error_message = error
-        job.pending_action_json = None
-        job.finished_at = datetime.now(timezone.utc)
-        await db.commit()
-        await self.hub.emit_event(db, job.id, "error", {"message": error})
-        await self.hub.emit_event(db, job.id, "status_change", {"status": "failed", "message": error})
+        # Always clear any poisoned/aborted state on the main session and persist failure
+        # using a clean session so PendingRollbackError can never strand a job as running.
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        now = datetime.now(timezone.utc)
+        fallback_target_name = target_name or self.job_id[:8]
+
+        async with self.session_factory() as err_db:
+            async def _persist_fail() -> str:
+                fresh_job = await self._get_job(err_db)
+                t_label = target_name
+                if fresh_job is not None:
+                    fresh_job.status = "failed"
+                    fresh_job.error_message = error
+                    fresh_job.pending_action_json = None
+                    fresh_job.finished_at = now
+                    if not t_label and fresh_job.target_id:
+                        t_label = fresh_job.target_id[:8]
+                    await err_db.commit()
+                return t_label or fallback_target_name
+
+            resolved_target_name = await run_with_sqlite_retry(err_db, _persist_fail)
+            await self.hub.emit_event(err_db, self.job_id, "error", {"message": error})
+            await self.hub.emit_event(err_db, self.job_id, "status_change", {"status": "failed", "message": error})
         await self._notify(
             "job_finished",
-            {"job_id": job.id, "target_name": target_name or job.target_id[:8], "status": "failed", "summary": error},
+            {"job_id": self.job_id, "target_name": resolved_target_name, "status": "failed", "summary": error},
         )
 
     async def _cancel_job(self, db: AsyncSession, job: UpgradeJob, target_name: str, reason: str) -> None:
-        job.status = "cancelled"
-        job.summary = reason
-        job.pending_action_json = None
-        job.finished_at = datetime.now(timezone.utc)
-        await db.commit()
+        await self._commit_job_fields(
+            db,
+            job,
+            status="cancelled",
+            summary=reason,
+            pending_action_json=None,
+            finished_at=datetime.now(timezone.utc),
+        )
         await self.hub.emit_event(db, job.id, "status_change", {"status": "cancelled", "message": reason})
         await self._notify(
             "job_finished",
@@ -1526,6 +1577,8 @@ class AIUpgradeManager:
         async def _wrapped() -> None:
             try:
                 await runner.run()
+            except Exception:
+                logger.exception("Unhandled crash in upgrade job task %s", job_id)
             finally:
                 self._handles.pop(job_id, None)
 

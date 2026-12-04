@@ -11,6 +11,7 @@ from fastapi import WebSocket
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import run_with_sqlite_retry
 from app.models.models import UpgradeEvent
 
 
@@ -20,6 +21,7 @@ class JobEventHub:
     def __init__(self) -> None:
         self._subscribers: dict[str, set[WebSocket]] = defaultdict(set)
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._write_lock = asyncio.Lock()
 
     async def subscribe(self, job_id: str, ws: WebSocket) -> None:
         self._subscribers[job_id].add(ws)
@@ -50,20 +52,25 @@ class JobEventHub:
         payload: dict[str, Any],
     ) -> UpgradeEvent:
         async with self._locks[job_id]:
-            res = await db.execute(
-                select(func.coalesce(func.max(UpgradeEvent.seq), 0)).where(UpgradeEvent.job_id == job_id)
-            )
-            next_seq = int(res.scalar_one()) + 1
-            ev = UpgradeEvent(
-                job_id=job_id,
-                seq=next_seq,
-                event_type=event_type,
-                payload_json=payload,
-                created_at=datetime.now(timezone.utc),
-            )
-            db.add(ev)
-            await db.commit()
-            await db.refresh(ev)
+            async with self._write_lock:
+                async def _persist() -> UpgradeEvent:
+                    res = await db.execute(
+                        select(func.coalesce(func.max(UpgradeEvent.seq), 0)).where(UpgradeEvent.job_id == job_id)
+                    )
+                    next_seq = int(res.scalar_one()) + 1
+                    ev_row = UpgradeEvent(
+                        job_id=job_id,
+                        seq=next_seq,
+                        event_type=event_type,
+                        payload_json=payload,
+                        created_at=datetime.now(timezone.utc),
+                    )
+                    db.add(ev_row)
+                    await db.commit()
+                    await db.refresh(ev_row)
+                    return ev_row
+
+                ev = await run_with_sqlite_retry(db, _persist)
 
         await self.broadcast_raw(
             job_id,

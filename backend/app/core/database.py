@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
+import random
+from typing import TypeVar
 
 from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -16,6 +20,62 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import get_settings
+
+T = TypeVar("T")
+
+
+def is_sqlite_lock_error(exc: BaseException) -> bool:
+    """Return True if an exception represents a transient SQLite lock/busy snapshot error."""
+    if not isinstance(exc, OperationalError):
+        return False
+    msg = str(exc).lower()
+    return "database is locked" in msg or "database table is locked" in msg or "sqlite_busy" in msg
+
+
+async def run_with_sqlite_retry(
+    db: AsyncSession,
+    operation: Callable[[], Awaitable[T]],
+    *,
+    max_attempts: int = 6,
+    base_delay: float = 0.1,
+) -> T:
+    """Execute a DB write operation with automatic rollback + backoff retry on transient SQLite lock errors.
+
+    In SQLite WAL mode, a DEFERRED read transaction that later upgrades to a write after another
+    session committed fails immediately with SQLITE_BUSY_SNAPSHOT ("database is locked") without
+    waiting for busy_timeout. Ending any idle read-only transaction via commit() before writing
+    releases stale snapshots without expiring ORM instances (expire_on_commit=False), and retrying
+    after rollback handles any remaining write contention cleanly.
+    """
+    last_exc: OperationalError | None = None
+    did_rollback = False
+    for attempt in range(max_attempts):
+        if not db.is_active:
+            await db.rollback()
+            did_rollback = True
+        elif db.in_transaction() and not db.new and not db.dirty and not db.deleted:
+            # Release any stale DEFERRED read snapshot without expiring attached ORM instances
+            await db.commit()
+        try:
+            result = await operation()
+            if did_rollback:
+                # Re-hydrate any attached ORM instances expired by rollback() so callers never hit MissingGreenlet
+                for inst in list(db.identity_map.values()):
+                    try:
+                        await db.refresh(inst)
+                    except Exception:
+                        pass
+            return result
+        except OperationalError as exc:
+            if not is_sqlite_lock_error(exc) or attempt == max_attempts - 1:
+                raise
+            last_exc = exc
+            await db.rollback()
+            did_rollback = True
+            delay = base_delay * (2**attempt) + random.uniform(0.0, 0.05)
+            await asyncio.sleep(delay)
+    assert last_exc is not None
+    raise last_exc
 
 
 class Base(DeclarativeBase):

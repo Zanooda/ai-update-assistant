@@ -1124,3 +1124,77 @@ def test_docker_deployment_discovery_prompt_and_context():
     assert "/opt/stacks/media/docker-compose.yml" in ctx
     assert "compose_project=media-stack" in ctx
     assert "standalone/unknown" in ctx
+
+
+@pytest.mark.asyncio
+async def test_emit_event_retries_on_sqlite_database_locked(db_session_factory):
+    """JobEventHub.emit_event should roll back and retry transient SQLite 'database is locked' errors."""
+    from sqlalchemy.exc import OperationalError
+
+    from app.agent.events import JobEventHub
+    from app.models.models import Target, UpgradeEvent, UpgradeJob
+
+    async with db_session_factory() as db:
+        t = Target(id="lock-t1", name="node-lock", target_type="linux_ssh", status="online")
+        j = UpgradeJob(id="lock-j1", target_id=t.id, status="upgrading", autonomy_mode="autonomous")
+        db.add_all([t, j])
+        await db.commit()
+
+        hub = JobEventHub()
+        real_commit = db.commit
+        attempts = {"count": 0}
+
+        async def flaky_commit():
+            attempts["count"] += 1
+            if attempts["count"] <= 2:
+                raise OperationalError("INSERT INTO upgrade_events", {}, Exception("database is locked"))
+            return await real_commit()
+
+        db.commit = flaky_commit  # type: ignore[method-assign]
+        ev = await hub.emit_event(db, j.id, "tool_output", {"ok": True, "summary": "recovered"})
+        assert ev.seq == 1
+        assert attempts["count"] == 3
+
+        rows = (await db.execute(select(UpgradeEvent).where(UpgradeEvent.job_id == j.id))).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].payload_json["summary"] == "recovered"
+
+
+@pytest.mark.asyncio
+async def test_fail_job_recovers_from_aborted_session(db_session_factory, test_settings, test_vault):
+    """AIUpgradeRunner._fail_job must never raise PendingRollbackError when the main session is aborted."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.agent.engine import AIUpgradeRunner, ActiveJobHandle
+    from app.models.models import Target, UpgradeEvent, UpgradeJob
+
+    async with db_session_factory() as db:
+        t = Target(id="abort-t1", name="node-abort", target_type="linux_ssh", status="online")
+        j = UpgradeJob(id="abort-j1", target_id=t.id, status="upgrading", autonomy_mode="autonomous")
+        db.add_all([t, j])
+        await db.commit()
+        job_id = j.id
+        target_name = t.name
+
+        # Deliberately poison `db` into a PendingRollbackError state (duplicate PK insert)
+        db.add(Target(id="abort-t1", name="dup", target_type="linux_ssh", status="online"))
+        with pytest.raises(IntegrityError):
+            await db.commit()
+        assert not db.is_active
+
+        runner = AIUpgradeRunner(
+            job_id,
+            ActiveJobHandle(job_id=job_id),
+            session_factory=db_session_factory,
+            vault=test_vault,
+            settings=test_settings,
+        )
+        await runner._fail_job(db, j, "Upgrade engine error: database is locked", target_name=target_name)
+
+    async with db_session_factory() as check_db:
+        saved = (await check_db.execute(select(UpgradeJob).where(UpgradeJob.id == "abort-j1"))).scalar_one()
+        assert saved.status == "failed"
+        assert "database is locked" in (saved.error_message or "")
+        assert saved.finished_at is not None
+        evs = (await check_db.execute(select(UpgradeEvent).where(UpgradeEvent.job_id == "abort-j1"))).scalars().all()
+        assert [e.event_type for e in evs] == ["error", "status_change"]
