@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import String, case, cast, or_, select
+from sqlalchemy import String, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_current_user
@@ -14,6 +14,70 @@ from app.models.models import SoftwareItem, Target, User, VulnerabilityFinding
 from app.schemas.schemas import VulnerabilityResponse, VulnerabilityStatusUpdate
 
 router = APIRouter(prefix="/api/vulnerabilities", tags=["vulnerabilities"])
+
+_RANK_TO_SEVERITY = {1: "CRITICAL", 2: "HIGH", 3: "MEDIUM", 4: "LOW", 5: "UNKNOWN"}
+
+
+async def summarize_unique_vulns(
+    db: AsyncSession,
+    *,
+    target_id: str | None = None,
+) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+    """Aggregate open vulnerabilities by unique CVE ID (highest severity per CVE, fixable if any row has a fix).
+
+    Returns `(unique_open_by_sev, unique_fixable_by_sev, finding_counts)` where `finding_counts`
+    exposes raw finding row totals & affected package/image counts for UI hover tooltips.
+    """
+    sev_rank = case(
+        (VulnerabilityFinding.severity == "CRITICAL", 1),
+        (VulnerabilityFinding.severity == "HIGH", 2),
+        (VulnerabilityFinding.severity == "MEDIUM", 3),
+        (VulnerabilityFinding.severity == "LOW", 4),
+        else_=5,
+    )
+    fix_flag = case((VulnerabilityFinding.fixed_version.is_not(None), 1), else_=0)
+
+    q = select(
+        VulnerabilityFinding.cve_id,
+        func.min(sev_rank),
+        func.max(fix_flag),
+        func.count(),
+        func.sum(fix_flag),
+    ).where(VulnerabilityFinding.status == "open")
+    if target_id:
+        q = q.where(VulnerabilityFinding.target_id == target_id)
+    rows = (await db.execute(q.group_by(VulnerabilityFinding.cve_id))).all()
+
+    open_by_sev = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+    fixable_by_sev = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+    open_findings = 0
+    fixable_findings = 0
+    for _cve_id, best_rank, any_fixable, f_cnt, fix_cnt in rows:
+        sev = _RANK_TO_SEVERITY.get(int(best_rank or 5), "UNKNOWN")
+        open_by_sev[sev] += 1
+        if int(any_fixable or 0) > 0:
+            fixable_by_sev[sev] += 1
+        open_findings += int(f_cnt or 0)
+        fixable_findings += int(fix_cnt or 0)
+
+    aff_q = select(
+        func.count(func.distinct(func.coalesce(VulnerabilityFinding.software_item_id, VulnerabilityFinding.package_name)))
+    ).where(VulnerabilityFinding.status == "open")
+    aff_fix_q = aff_q.where(VulnerabilityFinding.fixed_version.is_not(None))
+    if target_id:
+        aff_q = aff_q.where(VulnerabilityFinding.target_id == target_id)
+        aff_fix_q = aff_fix_q.where(VulnerabilityFinding.target_id == target_id)
+    affected_items = int((await db.execute(aff_q)).scalar_one() or 0)
+    affected_fixable_items = int((await db.execute(aff_fix_q)).scalar_one() or 0)
+
+    finding_counts = {
+        "open_findings": open_findings,
+        "fixable_findings": fixable_findings,
+        "unfixed_findings": max(0, open_findings - fixable_findings),
+        "affected_items": affected_items,
+        "affected_fixable_items": affected_fixable_items,
+    }
+    return open_by_sev, fixable_by_sev, finding_counts
 
 
 def _extract_image_ref_from_package(package_name: str) -> str | None:

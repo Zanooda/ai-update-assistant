@@ -159,6 +159,7 @@ class TargetResponse(BaseModel):
     software_count: int = 0
     vuln_counts: dict[str, int] = Field(default_factory=dict)
     fixable_vuln_counts: dict[str, int] = Field(default_factory=dict)
+    vuln_finding_counts: dict[str, int] = Field(default_factory=dict)
     jumphost_chain: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -418,6 +419,7 @@ class DashboardSummaryResponse(BaseModel):
     software_total: int
     vulns_open: dict[str, int]
     vulns_fixable: dict[str, int] = Field(default_factory=dict)
+    vuln_finding_counts: dict[str, int] = Field(default_factory=dict)
     active_jobs: int
     backups_total: int
     recent_jobs: list[UpgradeJobResponse]

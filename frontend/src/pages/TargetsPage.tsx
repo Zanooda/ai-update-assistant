@@ -393,7 +393,37 @@ export function TargetsPage() {
                 const ufCrit = Math.max(0, (t.vuln_counts.CRITICAL || 0) - fxCrit);
                 const ufHigh = Math.max(0, (t.vuln_counts.HIGH || 0) - fxHigh);
                 const ufMed = Math.max(0, (t.vuln_counts.MEDIUM || 0) - fxMed);
+                const ufLow = Math.max(0, (t.vuln_counts.LOW || 0) - fxLow);
                 const unfixedTotal = Math.max(0, openTotal - fixableTotal);
+
+                const fc = t.vuln_finding_counts || {};
+                const fixableFindings = fc.fixable_findings ?? fixableTotal;
+                const unfixedFindings = fc.unfixed_findings ?? unfixedTotal;
+                const affectedFixable = fc.affected_fixable_items ?? 0;
+                const affectedTotal = fc.affected_items ?? 0;
+                const itemNoun = t.target_type === 'linux_ssh' ? 'package(s)' : 'image(s)/workload(s)';
+
+                const fixableTooltip = [
+                  `${fixableTotal} unique fixable CVE(s)`,
+                  `Severity: ${fxCrit} Critical, ${fxHigh} High, ${fxMed} Medium, ${fxLow} Low`,
+                  fixableFindings > fixableTotal
+                    ? `${fixableFindings.toLocaleString()} total finding instances across ${affectedFixable} ${itemNoun}`
+                    : affectedFixable > 0
+                      ? `Affecting ${affectedFixable} ${itemNoun}`
+                      : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n');
+
+                const unfixedTooltip = [
+                  `${unfixedTotal} unique unfixed CVE(s) (no upstream patch/image upgrade available)`,
+                  `Severity: ${ufCrit} Critical, ${ufHigh} High, ${ufMed} Medium, ${ufLow} Low`,
+                  unfixedFindings > unfixedTotal
+                    ? `${unfixedFindings.toLocaleString()} total finding instances across ${affectedTotal} affected ${itemNoun}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n');
 
                 return (
                   <Fragment key={t.id}>
@@ -459,7 +489,7 @@ export function TargetsPage() {
                           <Link
                             to={`/targets/${t.id}`}
                             className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-emerald-50/70 hover:bg-emerald-100/70 border border-emerald-200 font-mono text-[11px] font-semibold transition-colors"
-                            title={`${fixableTotal} fixable CVE(s): ${fxCrit} Critical, ${fxHigh} High, ${fxMed} Medium, ${fxLow} Low`}
+                            title={fixableTooltip}
                           >
                             <span className="text-emerald-800">{fixableTotal}</span>
                             <span className="text-slate-300">|</span>
@@ -471,7 +501,7 @@ export function TargetsPage() {
                         ) : openTotal > 0 ? (
                           <span
                             className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-medium"
-                            title="All open CVEs on this target currently have no upstream fix available"
+                            title={`0 unique fixable CVEs (${openTotal} unique unfixed CVE(s) currently have no upstream fix)`}
                           >
                             0 fixable
                           </span>
@@ -487,8 +517,8 @@ export function TargetsPage() {
                       <td className="px-3 py-2.5 overflow-hidden">
                         {unfixedTotal > 0 ? (
                           <span
-                            className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-500"
-                            title={`${unfixedTotal} unfixed CVE(s) without an upstream patch/image upgrade`}
+                            className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-500 cursor-help"
+                            title={unfixedTooltip}
                           >
                             <span className="font-medium text-slate-600">{unfixedTotal}</span>
                             <span className="text-slate-300">|</span>

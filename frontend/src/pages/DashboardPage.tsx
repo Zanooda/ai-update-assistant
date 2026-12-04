@@ -47,6 +47,16 @@ export function DashboardPage() {
   const totalOpenCves = Object.values(summary.vulns_open).reduce((a, b) => a + b, 0);
   const fixableMap = summary.vulns_fixable || {};
   const totalFixableCves = Object.values(fixableMap).reduce((a, b) => a + b, 0);
+  const fc = summary.vuln_finding_counts || {};
+  const cveCardTooltip = [
+    `Unique open CVEs across fleet: ${totalOpenCves.toLocaleString()} (${totalFixableCves.toLocaleString()} fixable, ${Math.max(0, totalOpenCves - totalFixableCves).toLocaleString()} unfixed)`,
+    fc.open_findings
+      ? `Total finding instances: ${fc.open_findings.toLocaleString()} (${(fc.fixable_findings || 0).toLocaleString()} fixable, ${(fc.unfixed_findings || 0).toLocaleString()} unfixed)`
+      : '',
+    fc.affected_items ? `Affected packages/images: ${fc.affected_items.toLocaleString()}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   return (
     <div className="space-y-4">
@@ -88,15 +98,15 @@ export function DashboardPage() {
           </div>
         </div>
 
-        <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs">
+        <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs" title={cveCardTooltip}>
           <div className="flex items-center justify-between text-slate-500 text-xs mb-1.5">
-            <span>Open CVEs</span>
+            <span>Unique Open CVEs</span>
             <ShieldAlert className="w-4 h-4 text-rose-600" />
           </div>
           <div className="flex items-baseline gap-2">
             <div className="text-2xl font-bold text-slate-900">{totalFixableCves}</div>
             <span className="text-xs font-semibold text-emerald-700">fixable</span>
-            <span className="text-xs text-slate-400">/ {totalOpenCves} total</span>
+            <span className="text-xs text-slate-400">/ {totalOpenCves} unique</span>
           </div>
           <div className="flex gap-2 mt-1 text-[11px] font-mono font-medium">
             <span className="text-red-700">C:{fixableMap.CRITICAL || 0}</span>

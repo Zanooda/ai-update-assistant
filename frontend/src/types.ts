@@ -77,6 +77,13 @@ export interface Target {
   software_count: number;
   vuln_counts: Record<string, number>;
   fixable_vuln_counts?: Record<string, number>;
+  vuln_finding_counts?: {
+    open_findings?: number;
+    fixable_findings?: number;
+    unfixed_findings?: number;
+    affected_items?: number;
+    affected_fixable_items?: number;
+  };
   jumphost_chain: JumphostNode[];
 }
 
@@ -260,6 +267,13 @@ export interface DashboardSummary {
   software_total: number;
   vulns_open: Record<string, number>;
   vulns_fixable?: Record<string, number>;
+  vuln_finding_counts?: {
+    open_findings?: number;
+    fixable_findings?: number;
+    unfixed_findings?: number;
+    affected_items?: number;
+    affected_fixable_items?: number;
+  };
   active_jobs: number;
   backups_total: number;
   recent_jobs: UpgradeJob[];

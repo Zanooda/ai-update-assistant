@@ -1036,3 +1036,41 @@ async def test_reconcile_orphaned_jobs_on_startup(db_session_factory):
         evs = (await db.execute(select(UpgradeEvent).where(UpgradeEvent.job_id == "job-orphan-1"))).scalars().all()
         assert len(evs) == 1
         assert evs[0].event_type == "status_change"
+
+
+@pytest.mark.asyncio
+async def test_summarize_unique_vulns_deduplicates_across_images_and_subpackages(db_session_factory):
+    """Unique CVE aggregation counts each CVE ID once at its highest severity while preserving raw finding totals."""
+    from app.api.vulnerabilities import summarize_unique_vulns
+    from app.models.models import SoftwareItem, Target, VulnerabilityFinding
+
+    async with db_session_factory() as db:
+        t = Target(id="dedup-t1", name="k8s-prod", target_type="kubernetes", status="online")
+        db.add(t)
+        db.add_all(
+            [
+                SoftwareItem(id="img-1", target_id=t.id, name="repo/app-a", version="1.0", ecosystem="DockerImage", source_type="k8s_workload"),
+                SoftwareItem(id="img-2", target_id=t.id, name="repo/app-b", version="1.0", ecosystem="DockerImage", source_type="k8s_workload"),
+            ]
+        )
+        db.add_all(
+            [
+                # CVE-1 appears 3 times across 2 images with mixed severity (CRITICAL & HIGH) and mixed fixability -> 1 unique CRITICAL fixable
+                VulnerabilityFinding(id="f1", target_id=t.id, software_item_id="img-1", cve_id="CVE-2026-0001", package_name="repo/app-a:1.0 (openssl)", installed_version="1.0", fixed_version="1.1", ecosystem="alpine", severity="CRITICAL", summary="", source_engine="trivy", status="open"),
+                VulnerabilityFinding(id="f2", target_id=t.id, software_item_id="img-1", cve_id="CVE-2026-0001", package_name="repo/app-a:1.0 (libcrypto)", installed_version="1.0", fixed_version="1.1", ecosystem="alpine", severity="HIGH", summary="", source_engine="trivy", status="open"),
+                VulnerabilityFinding(id="f3", target_id=t.id, software_item_id="img-2", cve_id="CVE-2026-0001", package_name="repo/app-b:1.0 (openssl)", installed_version="1.0", fixed_version=None, ecosystem="debian", severity="HIGH", summary="", source_engine="trivy", status="open"),
+                # CVE-2 appears 2 times, both unfixed MEDIUM -> 1 unique MEDIUM unfixed
+                VulnerabilityFinding(id="f4", target_id=t.id, software_item_id="img-1", cve_id="CVE-2026-0002", package_name="repo/app-a:1.0 (zlib)", installed_version="1.0", fixed_version=None, ecosystem="alpine", severity="MEDIUM", summary="", source_engine="trivy", status="open"),
+                VulnerabilityFinding(id="f5", target_id=t.id, software_item_id="img-2", cve_id="CVE-2026-0002", package_name="repo/app-b:1.0 (zlib)", installed_version="1.0", fixed_version=None, ecosystem="debian", severity="MEDIUM", summary="", source_engine="trivy", status="open"),
+            ]
+        )
+        await db.commit()
+
+        open_by_sev, fixable_by_sev, finding_counts = await summarize_unique_vulns(db, target_id=t.id)
+        assert open_by_sev == {"CRITICAL": 1, "HIGH": 0, "MEDIUM": 1, "LOW": 0, "UNKNOWN": 0}
+        assert fixable_by_sev == {"CRITICAL": 1, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
+        assert finding_counts["open_findings"] == 5
+        assert finding_counts["fixable_findings"] == 2
+        assert finding_counts["unfixed_findings"] == 3
+        assert finding_counts["affected_items"] == 2
+        assert finding_counts["affected_fixable_items"] == 1
