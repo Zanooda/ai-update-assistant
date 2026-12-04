@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     def ensure_runtime_secrets(self) -> None:
         """Ensure data_dir exists and generate stable dev secrets if env vars were not provided."""
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("vault_master_key", "jwt_secret"):
+            value = getattr(self, name)
+            if value and (value.startswith("change-me") or len(value) < 32):
+                raise RuntimeError(f"{name.upper()} is a placeholder or shorter than 32 characters; refusing to start")
         if not self.vault_master_key:
             key_file = self.data_dir / ".vault_key"
             if key_file.exists():

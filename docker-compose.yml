@@ -1,6 +1,6 @@
 services:
   trivy:
-    image: aquasec/trivy:latest
+    image: aquasec/trivy:0.77.0
     command: ["server", "--listen", "0.0.0.0:4954"]
     restart: unless-stopped
     volumes:
@@ -15,8 +15,8 @@ services:
     environment:
       DATA_DIR: /data
       DATABASE_URL: ${DOCKER_DATABASE_URL:-sqlite+aiosqlite:////data/update_assistant.db}
-      VAULT_MASTER_KEY: ${VAULT_MASTER_KEY:-change-me-to-a-long-random-master-key-in-production}
-      JWT_SECRET: ${JWT_SECRET:-change-me-to-a-long-random-jwt-secret-in-production}
+      VAULT_MASTER_KEY: ${VAULT_MASTER_KEY:?set VAULT_MASTER_KEY in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       AI_BASE_URL: ${AI_BASE_URL:-https://api.openai.com/v1}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-gpt-4o}
@@ -24,8 +24,7 @@ services:
       CORS_ORIGINS: '["http://localhost:8080","http://localhost:5173"]'
     volumes:
       - ua_data:/data
-    ports:
-      - "8000:8000"
+    # No published port: only reachable through the frontend's nginx proxy.
 
   frontend:
     build:
@@ -34,7 +33,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "${WEB_PORT:-8080}:80"
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:80"
 
 volumes:
   ua_data:
