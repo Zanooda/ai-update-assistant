@@ -209,7 +209,7 @@ export function CredentialsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Encrypted Credentials Vault</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Encrypted Credentials Vault</h1>
           <p className="text-sm text-slate-500 mt-0.5">
             AES-256-GCM encrypted SSH keys, multi-hop SSH jumphosts, kubeconfigs, and hypervisor tokens.
           </p>
@@ -335,8 +335,8 @@ export function CredentialsPage() {
 
       {/* Add / Edit Credential Modal */}
       {showModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-xl bg-white border border-slate-200 rounded-2xl p-6 shadow-xl my-8">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 lg:bg-slate-900/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
+          <div className="w-full max-w-xl bg-white border border-slate-200 rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1">
               {editingCred ? `Edit Credential — ${editingCred.name}` : 'Add Encrypted Credential'}
             </h2>

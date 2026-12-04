@@ -313,19 +313,19 @@ export function TargetsPage() {
             Linux hosts, Docker hosts, and Kubernetes/Helm clusters — direct or via SSH jumphosts.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => {
               setImportMsg('');
               setShowImportModal(true);
             }}
-            className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300"
+            className="px-3 py-1.5 min-h-11 sm:min-h-0 rounded-lg bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 border border-slate-300"
           >
             Import SSH / Ansible
           </button>
           <button
             onClick={openCreateModal}
-            className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-1.5"
+            className="px-3.5 py-1.5 min-h-11 sm:min-h-0 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white flex items-center gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" />
             Add Target
@@ -342,7 +342,154 @@ export function TargetsPage() {
           No targets configured yet. Click <span className="text-slate-900 font-semibold">Add Target</span> to connect your first server, Docker host, or Kubernetes cluster.
         </div>
       ) : (
-        <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
+        <>
+        {/* Phones and the unfolded Duo: one card per system */}
+        <ul className="md:hidden space-y-3">
+          {targets.map((t) => {
+            const tr = testResults[t.id];
+            const openTotal = Object.values(t.vuln_counts || {}).reduce((a, b) => a + b, 0);
+            const fx = t.fixable_vuln_counts || {};
+            const fixableTotal = Object.values(fx).reduce((a, b) => a + b, 0);
+            const unfixedTotal = Math.max(0, openTotal - fixableTotal);
+            const sev = (counts: Record<string, number>, minus?: Record<string, number>) =>
+              (['CRITICAL', 'HIGH', 'MEDIUM'] as const).map((k) => Math.max(0, (counts[k] || 0) - (minus?.[k] || 0)));
+            const [fC, fH, fM] = sev(fx);
+            const [uC, uH, uM] = sev(t.vuln_counts || {}, fx);
+            const busy = (a: string) => busyId === `${t.id}:${a}`;
+            const btn =
+              'min-h-11 px-3 rounded-lg text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50';
+            return (
+              <li key={t.id} className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-hidden">
+                <Link to={`/targets/${t.id}`} className="block p-4 active:bg-slate-50 transition-colors">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+                      <TargetTypeIcon type={t.target_type} className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-base text-slate-900 break-all">{t.name}</span>
+                        <StatusBadge status={t.status} />
+                        {t.auto_remediate_policy_json?.enabled && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">
+                            Auto-Patch ≥{t.auto_remediate_policy_json.min_severity || 'HIGH'}
+                          </span>
+                        )}
+                        {t.os_info_json.reboot_required && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-medium">
+                            Reboot
+                          </span>
+                        )}
+                        {Number(t.os_info_json.obsolete_count || 0) > 0 && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                            {t.os_info_json.obsolete_count} obsolete
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-500 flex flex-wrap items-center gap-x-2">
+                        <span>{t.os_info_json.pretty_name || t.connection_config_json.host || 'Not inventoried yet'}</span>
+                        {t.hypervisor_credential_id && (
+                          <span className="text-teal-700 font-medium">Snap: {t.hypervisor_config_json.provider}</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 py-2">
+                      <div className="font-mono text-base font-semibold text-slate-800">{t.software_count}</div>
+                      <div className="text-[11px] text-slate-500">Packages</div>
+                    </div>
+                    <div
+                      className={`rounded-lg border py-2 ${
+                        fixableTotal > 0 ? 'bg-emerald-50/70 border-emerald-200' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className={`font-mono text-base font-semibold ${fixableTotal > 0 ? 'text-emerald-800' : 'text-slate-400'}`}>
+                        {fixableTotal}
+                      </div>
+                      <div className="text-[11px] text-slate-500">Fixable</div>
+                      {fixableTotal > 0 && (
+                        <div className="mt-0.5 font-mono text-[10px] space-x-1">
+                          <span className={fC ? 'text-red-700' : 'text-slate-400'}>C{fC}</span>
+                          <span className={fH ? 'text-orange-700' : 'text-slate-400'}>H{fH}</span>
+                          <span className={fM ? 'text-amber-700' : 'text-slate-400'}>M{fM}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 py-2">
+                      <div className="font-mono text-base font-semibold text-slate-600">{unfixedTotal}</div>
+                      <div className="text-[11px] text-slate-500">No fix yet</div>
+                      {unfixedTotal > 0 && (
+                        <div className="mt-0.5 font-mono text-[10px] text-slate-500 space-x-1">
+                          <span>C{uC}</span>
+                          <span>H{uH}</span>
+                          <span>M{uM}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </Link>
+
+                <div className="px-4 pb-4 grid grid-cols-[1fr_1fr_1fr_auto_auto] gap-2">
+                  <button
+                    onClick={() => handleAction(t.id, 'test')}
+                    disabled={busyId !== null}
+                    className={`${btn} bg-white text-slate-700 border-slate-300 active:bg-slate-100`}
+                  >
+                    <Wifi className="w-3.5 h-3.5" />
+                    {busy('test') ? '…' : 'Test'}
+                  </button>
+                  <button
+                    onClick={() => handleAction(t.id, 'inventory')}
+                    disabled={busyId !== null}
+                    className={`${btn} bg-white text-slate-700 border-slate-300 active:bg-slate-100`}
+                  >
+                    <PackageSearch className="w-3.5 h-3.5" />
+                    {busy('inventory') ? '…' : 'Inventory'}
+                  </button>
+                  <button
+                    onClick={() => handleAction(t.id, 'scan')}
+                    disabled={busyId !== null}
+                    className={`${btn} bg-blue-50 text-blue-700 border-blue-200 active:bg-blue-100`}
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    {busy('scan') ? '…' : 'Scan'}
+                  </button>
+                  <button
+                    onClick={() => openEditModal(t)}
+                    aria-label={`Edit ${t.name}`}
+                    className={`${btn} w-11 px-0 bg-white text-slate-500 border-slate-300 active:bg-slate-100`}
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => handleDelete(t.id)}
+                    disabled={busy('delete')}
+                    aria-label={`Delete ${t.name}`}
+                    className={`${btn} w-11 px-0 bg-white text-slate-400 border-slate-300 active:bg-red-50 active:text-red-600`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {tr && (
+                  <div
+                    className={`mx-4 mb-4 px-3 py-2 rounded-lg text-xs border ${
+                      tr.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-medium">
+                      {tr.ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                      {tr.message} {tr.latency_ms ? `(${tr.latency_ms}ms)` : ''}
+                    </div>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="hidden md:block rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
           <table
             className="text-left text-xs table-fixed"
             style={{
@@ -633,12 +780,13 @@ export function TargetsPage() {
             </tbody>
           </table>
         </div>
+        </>
       )}
 
       {/* Import SSH Config / Ansible Modal */}
       {showImportModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-xl bg-white border border-slate-200 rounded-2xl p-6 shadow-xl my-8">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 lg:bg-slate-900/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
+          <div className="w-full max-w-xl bg-white border border-slate-200 rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1">Import Targets from SSH Config or Ansible</h2>
             <p className="text-xs text-slate-500 mb-4">
               Paste your <code>~/.ssh/config</code> (auto-matches <code>ProxyJump</code> to Vault SSH bastions) or an Ansible YAML/INI inventory.
@@ -710,8 +858,8 @@ export function TargetsPage() {
 
       {/* Add / Edit Target Modal */}
       {showModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl p-6 shadow-xl my-8">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 lg:bg-slate-900/40 lg:backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 sm:pb-24 lg:pb-4 overflow-y-auto">
+          <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 shadow-xl max-h-[92dvh] sm:max-h-none overflow-y-auto sm:overflow-visible sm:my-8">
             <h2 className="text-lg font-bold text-slate-900 mb-4">
               {editingTarget ? `Edit Target — ${editingTarget.name}` : 'Add Managed System / Target'}
             </h2>

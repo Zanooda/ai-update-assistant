@@ -16,3 +16,30 @@
     background: #94a3b8;
   }
 }
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* iOS zooms into inputs below 16px; keep form controls at 16px on touch devices. */
+  @media (pointer: coarse) {
+    input:not([type='checkbox']):not([type='radio']),
+    select,
+    textarea {
+      font-size: 16px;
+    }
+    input[type='checkbox'],
+    input[type='radio'] {
+      width: 1.125rem;
+      height: 1.125rem;
+    }
+  }
+}
+
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}

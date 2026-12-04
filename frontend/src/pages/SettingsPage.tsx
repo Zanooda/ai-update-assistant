@@ -302,7 +302,7 @@ export function SettingsPage() {
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Settings & AI Inference</h1>
+        <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Settings & AI Inference</h1>
         <p className="text-sm text-slate-500 mt-0.5">
           Configure your OpenAI-compatible inference endpoint, hybrid CVE scanners, and default AI autonomy guardrails.
         </p>
