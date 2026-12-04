@@ -161,6 +161,17 @@ async def resolve_ai_config(
 
 
 
+def _format_operator_notes(target: Target) -> str:
+    """Standing operator notes stored on the target (its description), passed to every planning and execution step."""
+    notes = (target.description or "").strip()
+    if not notes:
+        return ""
+    return (
+        "Operator notes for this target (standing instructions from the operator; they take precedence over "
+        "general best practice; if a step would violate them, stop and report instead):\n" + notes
+    )
+
+
 async def _plan_was_approved(db: AsyncSession, job_id: str, plan_markdown: str | None = None) -> bool:
     """True if the job got past its plan approval gate before it was interrupted.
 
@@ -359,6 +370,9 @@ class AIUpgradeRunner:
                 docker_deploy_ctx = self._format_docker_deployment_context(pre_sw_rows)
                 if docker_deploy_ctx:
                     target_context = f"{target_context}\n\n{docker_deploy_ctx}"
+                operator_notes = _format_operator_notes(target)
+                if operator_notes:
+                    target_context = f"{target_context}\n\n{operator_notes}"
 
                 backups: list[BackupRecord] = list(
                     (await db.execute(select(BackupRecord).where(BackupRecord.upgrade_job_id == job.id))).scalars().all()

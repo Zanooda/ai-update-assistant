@@ -1089,6 +1089,17 @@ export function TargetsPage() {
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Notes for the AI agent (optional)</label>
+                <textarea
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  rows={3}
+                  placeholder="Standing instructions included in every AI plan and run for this target, e.g. components it must not touch or how this system is managed."
+                  className={`${inputCls} resize-y`}
+                />
+              </div>
+
               {/* Automatic CVE Remediation Policy */}
               <div className="space-y-3 p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200">
                 <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer">
