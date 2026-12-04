@@ -31,7 +31,7 @@ from app.models.models import (
     VulnerabilityFinding,
 )
 from app.scanners.auto_remediate import maybe_trigger_auto_remediation
-from app.scanners.orchestrator import HybridScanOrchestrator
+from app.scanners.orchestrator import HybridScanOrchestrator, replace_target_inventory
 from app.schemas.schemas import (
     ConnectionTestResponse,
     HopDiagnostic,
@@ -326,32 +326,8 @@ async def collect_target_inventory(
         await db.commit()
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Inventory collection failed: {exc}") from exc
 
-    # Replace target's software inventory cleanly
-    old_items = (await db.execute(select(SoftwareItem).where(SoftwareItem.target_id == target.id))).scalars().all()
-    for old in old_items:
-        await db.delete(old)
-    await db.flush()
-
-    now = datetime.now(timezone.utc)
-    for item in snapshot.items:
-        db.add(
-            SoftwareItem(
-                target_id=target.id,
-                name=item.name,
-                version=item.version,
-                available_version=item.available_version,
-                ecosystem=item.ecosystem,
-                source_type=item.source_type,
-                metadata_json=item.metadata,
-                discovered_at=now,
-            )
-        )
-
-    target.os_info_json = snapshot.os_info
-    target.status = "online"
-    target.last_error = None
-    target.last_seen_at = now
-    await db.commit()
+    # Replace target's software inventory (serialized with CVE scans of the same target)
+    await replace_target_inventory(db, target, snapshot)
     await db.refresh(target)
     return await _serialize_target(db, target)
 
