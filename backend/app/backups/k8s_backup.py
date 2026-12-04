@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from pathlib import Path
 import shlex
 
@@ -13,6 +15,69 @@ from app.connectors.base import ConnectorRegistry
 from app.core.config import get_settings
 from app.core.vault import CredentialVault
 from app.models.models import BackupRecord, Target
+
+
+_VELERO_EXCLUDED_RESOURCES = (
+    "events",
+    "events.events.k8s.io",
+    "orders.acme.cert-manager.io",
+    "challenges.acme.cert-manager.io",
+)
+_SYSTEM_NS_PREFIXES = ("openshift", "kube-", "hypershift", "open-cluster-management", "multicluster-engine")
+_SYSTEM_NS_NAMES = {"default", "velero", "openshift-adp"}
+
+
+def _dns_label(name: str) -> str:
+    out = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")
+    return out[:63].rstrip("-")
+
+
+async def _default_backup_location(connector) -> tuple[str, str] | None:
+    """Return (namespace, name) of the default Velero BackupStorageLocation (OADP uses openshift-adp)."""
+    res = await connector.execute_command(
+        "kubectl get backupstoragelocations.velero.io -A -o json 2>/dev/null || true", timeout=20
+    )
+    try:
+        items = json.loads(res.stdout or "{}").get("items") or []
+    except ValueError:
+        return None
+    usable = [i for i in items if (i.get("status") or {}).get("phase") == "Available"] or items
+    if not usable:
+        return None
+    best = next((i for i in usable if (i.get("spec") or {}).get("default")), usable[0])
+    meta = best.get("metadata") or {}
+    return str(meta.get("namespace")), str(meta.get("name"))
+
+
+async def _app_namespaces(connector, velero_ns: str) -> list[str]:
+    res = await connector.execute_command("kubectl get ns -o jsonpath='{.items[*].metadata.name}'", timeout=20)
+    names = (res.stdout or "").split()
+    return sorted(
+        n for n in names
+        if n != velero_ns and n not in _SYSTEM_NS_NAMES and not n.startswith(_SYSTEM_NS_PREFIXES)
+    )
+
+
+async def _wait_for_velero_backup(connector, namespace: str, name: str, timeout_sec: int) -> str:
+    """Poll a Velero Backup until it reaches a terminal phase; returns the phase (or 'Timeout')."""
+    terminal = {"Completed", "PartiallyFailed", "Failed", "FailedValidation", "Deleting"}
+    waited = 0
+    phase = ""
+    while waited <= timeout_sec:
+        res = await connector.execute_command(
+            f"kubectl -n {shlex.quote(namespace)} get backups.velero.io {shlex.quote(name)} "
+            "-o jsonpath='{.status.phase}' 2>/dev/null || true",
+            timeout=20,
+        )
+        phase = (res.stdout or "").strip()
+        if phase in terminal:
+            return phase
+        await asyncio.sleep(_POLL_INTERVAL_SEC)
+        waited += _POLL_INTERVAL_SEC
+    return f"Timeout ({phase or 'unknown'})"
+
+
+_POLL_INTERVAL_SEC = 10
 
 
 class KubernetesBackupProvider(BaseBackupProvider):
@@ -74,33 +139,66 @@ class KubernetesBackupProvider(BaseBackupProvider):
         except Exception:
             pass
 
-        # 3. Trigger Velero backup if Velero CRD is installed
+        # 3. Velero / OADP backup (with volume data) if a default BackupStorageLocation exists
         velero_backup_name: str | None = None
-        velero_crd = await connector.execute_command(
-            "kubectl get crd backups.velero.io -o name 2>/dev/null || true", timeout=15
-        )
-        if velero_crd.stdout.strip():
-            vname = f"{tag.lower()}-{target.id[:6]}"
-            velero_manifest = json.dumps(
+        velero_ns: str | None = None
+        velero_error: str | None = None
+        bsl = await _default_backup_location(connector)
+        if bsl:
+            velero_ns, bsl_name = bsl
+            cfg = target.connection_config_json or {}
+            namespaces = cfg.get("velero_namespaces") or await _app_namespaces(connector, velero_ns)
+            vname = _dns_label(f"ua-{tag}-{target.id[:6]}")
+            spec: dict = {
+                "ttl": str(cfg.get("velero_ttl") or "168h0m0s"),
+                "storageLocation": bsl_name,
+                "defaultVolumesToFsBackup": bool(cfg.get("velero_fs_backup", True)),
+                "excludedResources": list(_VELERO_EXCLUDED_RESOURCES),
+            }
+            if namespaces:
+                spec["includedNamespaces"] = namespaces
+            manifest = json.dumps(
                 {
                     "apiVersion": "velero.io/v1",
                     "kind": "Backup",
-                    "metadata": {"name": vname, "namespace": "velero"},
-                    "spec": {"ttl": "168h0m0s"},
+                    "metadata": {"name": vname, "namespace": velero_ns,
+                                 "labels": {"app.kubernetes.io/managed-by": "update-assistant"}},
+                    "spec": spec,
                 }
             )
             vres = await connector.execute_command(
-                f"printf %s {shlex.quote(velero_manifest)} | kubectl apply -f -",
-                timeout=30,
+                f"printf %s {shlex.quote(manifest)} | kubectl apply -f -", timeout=30
             )
-            if vres.ok:
-                velero_backup_name = vname
+            if not vres.ok:
+                velero_error = f"Creating Velero backup failed: {vres.combined_output[:300]}"
+            else:
+                phase = await _wait_for_velero_backup(
+                    connector, velero_ns, vname, int(cfg.get("velero_timeout_sec") or 1800)
+                )
+                if phase == "Completed":
+                    velero_backup_name = vname
+                else:
+                    velero_error = f"Velero backup {velero_ns}/{vname} ended in phase {phase}"
 
         rollback_lines = [f"Manifests saved at {backup_root}/workloads.yaml"]
         for hr in helm_revisions[:10]:
             rollback_lines.append(f"helm rollback {hr['name']} {hr['revision']} -n {hr['namespace']}")
         if velero_backup_name:
-            rollback_lines.append(f"velero restore create --from-backup {velero_backup_name}")
+            rollback_lines.append(
+                f"Velero/OADP: create a velero.io/v1 Restore in namespace {velero_ns} with backupName={velero_backup_name} "
+                f"(delete or rename the affected namespace first so volumes are restored)"
+            )
+        if velero_error:
+            # A cluster with Velero configured must not be upgraded without a successful Velero backup.
+            return BackupOutcome(
+                ok=False,
+                provider=self.provider_name,
+                snapshot_ref=f"k8s:{tag}",
+                artifact_path=str(backup_root),
+                metadata={"helm_revisions": helm_revisions, "velero_namespace": velero_ns, "note": note},
+                rollback_instructions="\n".join(rollback_lines),
+                error=velero_error,
+            )
 
         return BackupOutcome(
             ok=True,
@@ -110,6 +208,7 @@ class KubernetesBackupProvider(BaseBackupProvider):
             metadata={
                 "helm_revisions": helm_revisions,
                 "velero_backup": velero_backup_name,
+                "velero_namespace": velero_ns,
                 "note": note,
             },
             rollback_instructions="\n".join(rollback_lines),
