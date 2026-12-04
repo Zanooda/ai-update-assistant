@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { JumphostChainPill, SeverityBadge, StatusBadge, TargetTypeIcon } from '../components/Badges';
+import { ResizableTh, useColumnWidths } from '../components/ResizableTable';
 import { SortableTh, sortVulnerabilities, type SortDir, type VulnSortKey } from '../components/SortableHeader';
 import type {
   AutonomyMode,
@@ -54,6 +55,32 @@ export function TargetDetailPage() {
     () => sortVulnerabilities(vulns, cveSortKey, cveSortDir),
     [vulns, cveSortKey, cveSortDir]
   );
+
+  const {
+    widths: cveColW,
+    startResize: resizeCveCol,
+    resetColumnWidth: resetCveCol,
+  } = useColumnWidths('ua_col_widths_target_cves_v1', {
+    cve_id: 210,
+    severity: 110,
+    k8s: 230,
+    package_name: 280,
+    fix_status: 220,
+    source_engine: 90,
+    summary: 340,
+  });
+
+  const {
+    widths: swColW,
+    startResize: resizeSwCol,
+    resetColumnWidth: resetSwCol,
+  } = useColumnWidths('ua_col_widths_target_sw_v1', {
+    name: 380,
+    type: 140,
+    ecosystem: 140,
+    installed: 200,
+    available: 200,
+  });
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -554,10 +581,24 @@ export function TargetDetailPage() {
           </div>
 
           <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table
+              className="text-left text-xs table-fixed"
+              style={{
+                width:
+                  40 +
+                  cveColW.cve_id +
+                  cveColW.severity +
+                  (showK8sCveCol ? cveColW.k8s : 0) +
+                  cveColW.package_name +
+                  cveColW.fix_status +
+                  cveColW.source_engine +
+                  cveColW.summary,
+                minWidth: '100%',
+              }}
+            >
               <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                 <tr>
-                  <th className="p-3 w-8">
+                  <th className="p-3" style={{ width: 40 }}>
                     <input
                       type="checkbox"
                       checked={allFilteredSelected}
@@ -572,6 +613,9 @@ export function TargetDetailPage() {
                     activeKey={cveSortKey}
                     activeDir={cveSortDir}
                     onSort={handleCveSort}
+                    width={cveColW.cve_id}
+                    onResizeStart={(e) => resizeCveCol('cve_id', e)}
+                    onResetWidth={() => resetCveCol('cve_id')}
                   />
                   <SortableTh
                     label="Severity"
@@ -579,6 +623,9 @@ export function TargetDetailPage() {
                     activeKey={cveSortKey}
                     activeDir={cveSortDir}
                     onSort={handleCveSort}
+                    width={cveColW.severity}
+                    onResizeStart={(e) => resizeCveCol('severity', e)}
+                    onResetWidth={() => resetCveCol('severity')}
                   />
                   {showK8sCveCol && (
                     <SortableTh
@@ -587,6 +634,9 @@ export function TargetDetailPage() {
                       activeKey={cveSortKey}
                       activeDir={cveSortDir}
                       onSort={handleCveSort}
+                      width={cveColW.k8s}
+                      onResizeStart={(e) => resizeCveCol('k8s', e)}
+                      onResetWidth={() => resetCveCol('k8s')}
                     />
                   )}
                   <SortableTh
@@ -595,6 +645,9 @@ export function TargetDetailPage() {
                     activeKey={cveSortKey}
                     activeDir={cveSortDir}
                     onSort={handleCveSort}
+                    width={cveColW.package_name}
+                    onResizeStart={(e) => resizeCveCol('package_name', e)}
+                    onResetWidth={() => resetCveCol('package_name')}
                   />
                   <SortableTh
                     label="Fix Status"
@@ -602,6 +655,9 @@ export function TargetDetailPage() {
                     activeKey={cveSortKey}
                     activeDir={cveSortDir}
                     onSort={handleCveSort}
+                    width={cveColW.fix_status}
+                    onResizeStart={(e) => resizeCveCol('fix_status', e)}
+                    onResetWidth={() => resetCveCol('fix_status')}
                   />
                   <SortableTh
                     label="Engine"
@@ -609,8 +665,17 @@ export function TargetDetailPage() {
                     activeKey={cveSortKey}
                     activeDir={cveSortDir}
                     onSort={handleCveSort}
+                    width={cveColW.source_engine}
+                    onResizeStart={(e) => resizeCveCol('source_engine', e)}
+                    onResetWidth={() => resetCveCol('source_engine')}
                   />
-                  <th className="p-3">Summary</th>
+                  <ResizableTh
+                    width={cveColW.summary}
+                    onResizeStart={(e) => resizeCveCol('summary', e)}
+                    onResetWidth={() => resetCveCol('summary')}
+                  >
+                    Summary
+                  </ResizableTh>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -667,19 +732,19 @@ export function TargetDetailPage() {
                           <SeverityBadge severity={v.severity} />
                         </td>
                         {showK8sCveCol && (
-                          <td className="p-3 whitespace-nowrap" title={k8sTooltip}>
+                          <td className="p-3 truncate" title={k8sTooltip}>
                             {v.k8s_namespace || v.k8s_pod ? (
-                              <div className="inline-flex items-center gap-1.5">
+                              <div className="inline-flex items-center gap-1.5 max-w-full overflow-hidden">
                                 {v.k8s_namespace && (
-                                  <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-mono text-[10px] font-semibold">
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-mono text-[10px] font-semibold shrink-0">
                                     {v.k8s_namespace}
                                   </span>
                                 )}
                                 {v.k8s_pod && (
-                                  <span className="font-mono text-slate-800">{v.k8s_pod}</span>
+                                  <span className="font-mono text-slate-800 truncate">{v.k8s_pod}</span>
                                 )}
                                 {k8sList.length > 1 && (
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-sans">
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-sans shrink-0">
                                     +{k8sList.length - 1}
                                   </span>
                                 )}
@@ -689,8 +754,13 @@ export function TargetDetailPage() {
                             )}
                           </td>
                         )}
-                        <td className="p-3 font-mono text-slate-900">{v.package_name}</td>
-                        <td className="p-3 font-mono whitespace-nowrap">
+                        <td className="p-3 font-mono text-slate-900 truncate" title={v.package_name}>
+                          {v.package_name}
+                        </td>
+                        <td
+                          className="p-3 font-mono truncate"
+                          title={v.fixed_version ? `${v.installed_version} → ${v.fixed_version}` : v.installed_version}
+                        >
                           {v.fixed_version ? (
                             <span className="inline-flex items-center gap-1.5">
                               <span className="text-rose-700">{v.installed_version}</span>
@@ -752,14 +822,50 @@ export function TargetDetailPage() {
             )}
           </div>
           <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table
+              className="text-left text-xs table-fixed"
+              style={{
+                width: swColW.name + swColW.type + swColW.ecosystem + swColW.installed + swColW.available,
+                minWidth: '100%',
+              }}
+            >
               <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                 <tr>
-                  <th className="p-3">Name</th>
-                  <th className="p-3">Type</th>
-                  <th className="p-3">Ecosystem</th>
-                  <th className="p-3">Installed Version</th>
-                  <th className="p-3">Available Update</th>
+                  <ResizableTh
+                    width={swColW.name}
+                    onResizeStart={(e) => resizeSwCol('name', e)}
+                    onResetWidth={() => resetSwCol('name')}
+                  >
+                    Name
+                  </ResizableTh>
+                  <ResizableTh
+                    width={swColW.type}
+                    onResizeStart={(e) => resizeSwCol('type', e)}
+                    onResetWidth={() => resetSwCol('type')}
+                  >
+                    Type
+                  </ResizableTh>
+                  <ResizableTh
+                    width={swColW.ecosystem}
+                    onResizeStart={(e) => resizeSwCol('ecosystem', e)}
+                    onResetWidth={() => resetSwCol('ecosystem')}
+                  >
+                    Ecosystem
+                  </ResizableTh>
+                  <ResizableTh
+                    width={swColW.installed}
+                    onResizeStart={(e) => resizeSwCol('installed', e)}
+                    onResetWidth={() => resetSwCol('installed')}
+                  >
+                    Installed Version
+                  </ResizableTh>
+                  <ResizableTh
+                    width={swColW.available}
+                    onResizeStart={(e) => resizeSwCol('available', e)}
+                    onResetWidth={() => resetSwCol('available')}
+                  >
+                    Available Update
+                  </ResizableTh>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -769,8 +875,8 @@ export function TargetDetailPage() {
                   const swPodLabel = swPods[0] || s.metadata_json?.workload_name || '';
                   return (
                     <tr key={s.id} className="hover:bg-slate-50">
-                      <td className="p-3 font-mono text-slate-900">
-                        <div>
+                      <td className="p-3 font-mono text-slate-900 overflow-hidden" title={s.name}>
+                        <div className="truncate">
                           {s.name}
                           {s.metadata_json?.obsolete && (
                             <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-sans bg-amber-50 text-amber-800 border border-amber-200">
@@ -779,25 +885,25 @@ export function TargetDetailPage() {
                           )}
                         </div>
                         {s.source_type === 'k8s_workload' && (swNs || swPodLabel) && (
-                          <div className="mt-1 flex items-center gap-1.5 text-[10px]" title={swPods.length > 0 ? swPods.join('\n') : undefined}>
+                          <div className="mt-1 flex items-center gap-1.5 text-[10px] overflow-hidden" title={swPods.length > 0 ? swPods.join('\n') : undefined}>
                             {swNs && (
-                              <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold">
+                              <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold shrink-0">
                                 {swNs}
                               </span>
                             )}
-                            {swPodLabel && <span className="text-slate-600">{swPodLabel}</span>}
+                            {swPodLabel && <span className="text-slate-600 truncate">{swPodLabel}</span>}
                             {swPods.length > 1 && (
-                              <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 font-sans">
+                              <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 font-sans shrink-0">
                                 +{swPods.length - 1}
                               </span>
                             )}
                           </div>
                         )}
                       </td>
-                      <td className="p-3 text-slate-600">{s.source_type}</td>
-                      <td className="p-3 text-slate-600">{s.ecosystem}</td>
-                      <td className="p-3 font-mono text-slate-700">{s.version}</td>
-                      <td className="p-3 font-mono text-emerald-700 font-medium">{s.available_version || '—'}</td>
+                      <td className="p-3 text-slate-600 truncate">{s.source_type}</td>
+                      <td className="p-3 text-slate-600 truncate">{s.ecosystem}</td>
+                      <td className="p-3 font-mono text-slate-700 truncate" title={s.version}>{s.version}</td>
+                      <td className="p-3 font-mono text-emerald-700 font-medium truncate" title={s.available_version || ''}>{s.available_version || '—'}</td>
                     </tr>
                   );
                 })}

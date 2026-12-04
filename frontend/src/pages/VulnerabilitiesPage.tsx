@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Search, Wrench } from 'lucide-react';
 import { api } from '../api/client';
 import { SeverityBadge, StatusBadge } from '../components/Badges';
+import { ResizableTh, useColumnWidths } from '../components/ResizableTable';
 import { SortableTh, sortVulnerabilities, type SortDir, type VulnSortKey } from '../components/SortableHeader';
 import type { AutonomyMode, Target, Vulnerability } from '../types';
 
@@ -34,6 +35,20 @@ export function VulnerabilitiesPage() {
     () => sortVulnerabilities(vulns, sortKey, sortDir),
     [vulns, sortKey, sortDir]
   );
+
+  const {
+    widths: colW,
+    startResize: resizeCol,
+    resetColumnWidth: resetCol,
+  } = useColumnWidths('ua_col_widths_fleet_cves_v1', {
+    cve_id: 210,
+    severity: 110,
+    target_name: 220,
+    package_name: 280,
+    fix_status: 220,
+    status: 100,
+    actions: 220,
+  });
 
   // Launch AI Remediation modal
   const [showRemediateModal, setShowRemediateModal] = useState(false);
@@ -300,10 +315,24 @@ export function VulnerabilitiesPage() {
       </div>
 
       <div className="rounded-xl bg-white border border-slate-200 shadow-xs overflow-x-auto">
-        <table className="w-full text-left text-xs">
+        <table
+          className="text-left text-xs table-fixed"
+          style={{
+            width:
+              40 +
+              colW.cve_id +
+              colW.severity +
+              colW.target_name +
+              colW.package_name +
+              colW.fix_status +
+              colW.status +
+              colW.actions,
+            minWidth: '100%',
+          }}
+        >
           <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
             <tr>
-              <th className="p-3 w-8">
+              <th className="p-3" style={{ width: 40 }}>
                 <input
                   type="checkbox"
                   checked={allOpenSelected}
@@ -318,6 +347,9 @@ export function VulnerabilitiesPage() {
                 activeKey={sortKey}
                 activeDir={sortDir}
                 onSort={handleSort}
+                width={colW.cve_id}
+                onResizeStart={(e) => resizeCol('cve_id', e)}
+                onResetWidth={() => resetCol('cve_id')}
               />
               <SortableTh
                 label="Severity"
@@ -325,6 +357,9 @@ export function VulnerabilitiesPage() {
                 activeKey={sortKey}
                 activeDir={sortDir}
                 onSort={handleSort}
+                width={colW.severity}
+                onResizeStart={(e) => resizeCol('severity', e)}
+                onResetWidth={() => resetCol('severity')}
               />
               <SortableTh
                 label="Target"
@@ -332,6 +367,9 @@ export function VulnerabilitiesPage() {
                 activeKey={sortKey}
                 activeDir={sortDir}
                 onSort={handleSort}
+                width={colW.target_name}
+                onResizeStart={(e) => resizeCol('target_name', e)}
+                onResetWidth={() => resetCol('target_name')}
               />
               <SortableTh
                 label="Package / Image"
@@ -339,6 +377,9 @@ export function VulnerabilitiesPage() {
                 activeKey={sortKey}
                 activeDir={sortDir}
                 onSort={handleSort}
+                width={colW.package_name}
+                onResizeStart={(e) => resizeCol('package_name', e)}
+                onResetWidth={() => resetCol('package_name')}
               />
               <SortableTh
                 label="Fix Status"
@@ -346,6 +387,9 @@ export function VulnerabilitiesPage() {
                 activeKey={sortKey}
                 activeDir={sortDir}
                 onSort={handleSort}
+                width={colW.fix_status}
+                onResizeStart={(e) => resizeCol('fix_status', e)}
+                onResetWidth={() => resetCol('fix_status')}
               />
               <SortableTh
                 label="Status"
@@ -353,8 +397,18 @@ export function VulnerabilitiesPage() {
                 activeKey={sortKey}
                 activeDir={sortDir}
                 onSort={handleSort}
+                width={colW.status}
+                onResizeStart={(e) => resizeCol('status', e)}
+                onResetWidth={() => resetCol('status')}
               />
-              <th className="p-3 text-right">Actions</th>
+              <ResizableTh
+                width={colW.actions}
+                onResizeStart={(e) => resizeCol('actions', e)}
+                onResetWidth={() => resetCol('actions')}
+                className="p-3 text-right"
+              >
+                Actions
+              </ResizableTh>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
@@ -382,38 +436,38 @@ export function VulnerabilitiesPage() {
                       />
                     )}
                   </td>
-                  <td className="p-3 font-mono font-semibold whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1.5">
+                  <td className="p-3 font-mono font-semibold truncate" title={v.cve_id}>
+                    <div className="inline-flex items-center gap-1.5 max-w-full overflow-hidden">
                       <a
                         href={v.references_json[0] || `https://osv.dev/vulnerability/${v.cve_id}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="text-blue-700 hover:text-blue-900 underline decoration-blue-300"
+                        className="text-blue-700 hover:text-blue-900 underline decoration-blue-300 truncate"
                       >
                         {v.cve_id}
                       </a>
                       {v.is_kev && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-sans font-bold bg-red-600 text-white" title="CISA Known Exploited Vulnerability">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-sans font-bold bg-red-600 text-white shrink-0" title="CISA Known Exploited Vulnerability">
                           KEV
                         </span>
                       )}
                       {typeof v.epss_score === 'number' && v.epss_score >= 0.05 && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-sans bg-amber-50 text-amber-800 border border-amber-200" title="EPSS exploit probability">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-sans bg-amber-50 text-amber-800 border border-amber-200 shrink-0" title="EPSS exploit probability">
                           EPSS {(v.epss_score * 100).toFixed(0)}%
                         </span>
                       )}
                     </div>
                   </td>
-                  <td className="p-3">
+                  <td className="p-3 overflow-hidden">
                     <SeverityBadge severity={v.severity} />
                   </td>
-                  <td className="p-3">
-                    <Link to={`/targets/${v.target_id}`} className="text-slate-900 hover:text-blue-700 font-medium">
+                  <td className="p-3 overflow-hidden">
+                    <Link to={`/targets/${v.target_id}`} className="text-slate-900 hover:text-blue-700 font-medium block truncate">
                       {v.target_name || v.target_id.slice(0, 8)}
                     </Link>
                     {(v.k8s_namespace || v.k8s_pod) && (
                       <div
-                        className="mt-1 flex flex-wrap items-center gap-1"
+                        className="mt-1 flex items-center gap-1 overflow-hidden"
                         title={
                           (v.k8s_workloads || []).length > 0
                             ? (v.k8s_workloads || [])
@@ -423,23 +477,26 @@ export function VulnerabilitiesPage() {
                         }
                       >
                         {v.k8s_namespace && (
-                          <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-mono text-[10px] font-semibold">
+                          <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-mono text-[10px] font-semibold shrink-0">
                             {v.k8s_namespace}
                           </span>
                         )}
                         {v.k8s_pod && (
-                          <span className="font-mono text-[11px] text-slate-600">{v.k8s_pod}</span>
+                          <span className="font-mono text-[11px] text-slate-600 truncate">{v.k8s_pod}</span>
                         )}
                         {(v.k8s_workloads?.length || 0) > 1 && (
-                          <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px]">
+                          <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] shrink-0">
                             +{(v.k8s_workloads?.length || 1) - 1}
                           </span>
                         )}
                       </div>
                     )}
                   </td>
-                  <td className="p-3 font-mono text-slate-900">{v.package_name}</td>
-                  <td className="p-3 font-mono whitespace-nowrap">
+                  <td className="p-3 font-mono text-slate-900 truncate" title={v.package_name}>{v.package_name}</td>
+                  <td
+                    className="p-3 font-mono truncate"
+                    title={v.fixed_version ? `${v.installed_version} → ${v.fixed_version}` : v.installed_version}
+                  >
                     {v.fixed_version ? (
                       <span className="inline-flex items-center gap-1.5">
                         <span className="text-rose-700">{v.installed_version}</span>

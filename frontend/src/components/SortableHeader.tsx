@@ -1,4 +1,6 @@
+import type { MouseEvent } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
+import { ColumnResizeHandle } from './ResizableTable';
 import type { Vulnerability } from '../types';
 
 export type SortDir = 'asc' | 'desc';
@@ -83,6 +85,9 @@ export function SortableTh<K extends string>({
   activeKey,
   activeDir,
   onSort,
+  width,
+  onResizeStart,
+  onResetWidth,
   className = 'p-3',
 }: {
   label: string;
@@ -90,20 +95,27 @@ export function SortableTh<K extends string>({
   activeKey: K | null;
   activeDir: SortDir;
   onSort: (key: K) => void;
+  width?: number;
+  onResizeStart?: (e: MouseEvent) => void;
+  onResetWidth?: () => void;
   className?: string;
 }) {
   const isActive = activeKey === sortKey;
   return (
-    <th className={className} aria-sort={isActive ? (activeDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+    <th
+      style={width ? { width } : undefined}
+      className={`relative ${className}`}
+      aria-sort={isActive ? (activeDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+    >
       <button
         type="button"
         onClick={() => onSort(sortKey)}
-        className={`inline-flex items-center gap-1 font-semibold select-none transition-colors cursor-pointer ${
+        className={`inline-flex items-center gap-1 font-semibold select-none transition-colors cursor-pointer max-w-full overflow-hidden ${
           isActive ? 'text-blue-700' : 'text-slate-600 hover:text-slate-900'
         }`}
         title={`Sort by ${label}`}
       >
-        <span>{label}</span>
+        <span className="truncate">{label}</span>
         {isActive ? (
           activeDir === 'asc' ? (
             <ArrowUp className="w-3.5 h-3.5 text-blue-600 shrink-0" />
@@ -114,6 +126,7 @@ export function SortableTh<K extends string>({
           <ArrowUpDown className="w-3 h-3 text-slate-400 shrink-0" />
         )}
       </button>
+      {onResizeStart && <ColumnResizeHandle onMouseDown={onResizeStart} onDoubleClick={onResetWidth} />}
     </th>
   );
 }
