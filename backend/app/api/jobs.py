@@ -397,16 +397,42 @@ async def resume_job(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upgrade job not found")
     job, tname = row
 
+    handle = ai_upgrade_manager.get_handle(job_id)
+    if handle and handle.task and not handle.task.done():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Upgrade job is already actively running",
+        )
+
+    was_completed = job.status == "completed"
+    note = (body.instructions or "").strip()
+    if was_completed and not note:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide a note explaining what to fix or follow up on when reopening a completed upgrade.",
+        )
+
+    previous_summary = job.summary or ""
     job.status = "upgrading"
     job.error_message = None
     job.finished_at = None
     await db.commit()
     await db.refresh(job)
 
+    if note:
+        await job_event_hub.emit_event(
+            db,
+            job.id,
+            "user_message",
+            {"content": note, "source": "web", "reopen": was_completed},
+        )
+
     ai_upgrade_manager.resume_job(
         job.id,
         vault=vault,
-        instructions=body.instructions,
+        instructions=note,
+        reopen_completed=was_completed,
+        previous_summary=previous_summary,
         settings=settings,
     )
 

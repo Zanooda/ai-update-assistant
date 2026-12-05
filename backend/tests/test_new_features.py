@@ -1754,3 +1754,208 @@ async def test_database_pruning_stats_vacuum_and_api(tmp_path, test_vault, monke
             assert st2["vuln_cache_rows"] == 0
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_reopen_completed_job_with_note_api_and_runner(db_session_factory, test_settings, test_vault, monkeypatch):
+    """Completed upgrades can be reopened with a required note; AI skips re-planning, gets prior summary/transcript, and merges diffs."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    import httpx
+
+    from app.agent.engine import AIUpgradeRunner, ActiveJobHandle
+    from app.api import jobs as jobs_api
+    from app.api.deps import get_vault
+    from app.connectors.base import ConnectorRegistry, HealthCheckResult, InventorySnapshot
+    from app.core.config import get_settings
+    from app.core.database import get_db
+    from app.main import create_app
+    from app.models.models import SoftwareItem, Target, UpgradeEvent, UpgradeJob
+
+    async with db_session_factory() as db:
+        t = Target(id="reopen-t1", name="web-01", target_type="linux_ssh", status="online", autonomy_mode="plan_approval")
+        db.add(t)
+        db.add(
+            SoftwareItem(
+                id="reopen-sw1",
+                target_id=t.id,
+                name="nginx",
+                version="1.24.0-1",
+                ecosystem="Debian",
+                source_type="deb",
+            )
+        )
+        job = UpgradeJob(
+            id="reopen-j1",
+            target_id=t.id,
+            autonomy_mode="plan_approval",
+            require_backup=False,
+            status="completed",
+            plan_markdown="# Original Plan\nUpgrade openssl and reload nginx.",
+            summary="Upgraded openssl to 3.0.15 and assumed nginx reloaded automatically.",
+            diff_summary_json={
+                "upgraded_packages": [{"name": "openssl", "from": "3.0.13", "to": "3.0.15"}],
+                "removed_packages": [],
+                "added_packages": [],
+                "resolved_cves": ["CVE-2026-0001"],
+                "file_diffs": [],
+            },
+            finished_at=datetime.now(timezone.utc),
+        )
+        db.add(job)
+        db.add(
+            UpgradeEvent(
+                id="reopen-ev1",
+                job_id=job.id,
+                seq=1,
+                event_type="assistant_message",
+                payload_json={"content": "Finished upgrading openssl."},
+            )
+        )
+        await db.commit()
+
+    # 1. Verify API validation & event recording on POST /api/jobs/{id}/resume
+    app = create_app()
+
+    async def _override_db():
+        async with db_session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_settings] = lambda: test_settings
+    app.dependency_overrides[get_vault] = lambda: test_vault
+
+    resume_calls: list[dict] = []
+
+    def _fake_resume_job(job_id: str, **kwargs):
+        resume_calls.append({"job_id": job_id, **kwargs})
+        return ActiveJobHandle(job_id=job_id)
+
+    monkeypatch.setattr(jobs_api.ai_upgrade_manager, "resume_job", _fake_resume_job)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        r_setup = await client.post("/api/auth/setup", json={"username": "admin", "password": "strongpassword123"})
+        headers = {"Authorization": f"Bearer {r_setup.json()['access_token']}"}
+
+        # Blank note must be rejected with 400 for a completed job
+        r_blank = await client.post("/api/jobs/reopen-j1/resume", json={"instructions": "   "}, headers=headers)
+        assert r_blank.status_code == 400
+        assert "note" in r_blank.json()["detail"].lower()
+
+        # Reopening with a clear note succeeds, records user_message(reopen=True), and passes reopen_completed=True
+        note = "You assumed nginx reloaded, but it still holds old libssl in memory — please restart nginx and verify."
+        r_ok = await client.post("/api/jobs/reopen-j1/resume", json={"instructions": note}, headers=headers)
+        assert r_ok.status_code == 200
+        body = r_ok.json()
+        assert body["status"] == "upgrading"
+        assert body["finished_at"] is None
+        assert len(resume_calls) == 1
+        assert resume_calls[0]["reopen_completed"] is True
+        assert "assumed nginx reloaded" in resume_calls[0]["previous_summary"]
+        assert resume_calls[0]["instructions"] == note
+
+        async with db_session_factory() as check_db:
+            evs = (
+                await check_db.execute(
+                    select(UpgradeEvent).where(UpgradeEvent.job_id == "reopen-j1").order_by(UpgradeEvent.seq.asc())
+                )
+            ).scalars().all()
+            user_evs = [e for e in evs if e.event_type == "user_message"]
+            assert len(user_evs) == 1
+            assert user_evs[0].payload_json["content"] == note
+            assert user_evs[0].payload_json["reopen"] is True
+
+        # Active running task cannot be resumed concurrently (409)
+        fake_running = ActiveJobHandle(job_id="reopen-j1")
+        fake_running.task = asyncio.create_task(asyncio.sleep(30))
+        monkeypatch.setattr(jobs_api.ai_upgrade_manager, "get_handle", lambda _jid: fake_running)
+        try:
+            r_conflict = await client.post("/api/jobs/reopen-j1/resume", json={"instructions": "again"}, headers=headers)
+            assert r_conflict.status_code == 409
+        finally:
+            fake_running.task.cancel()
+            await asyncio.gather(fake_running.task, return_exceptions=True)
+
+    # 2. Verify AIUpgradeRunner execution in reopen_completed mode skips re-planning, passes context, and preserves prior diffs
+    captured_prompts: list[list[dict]] = []
+
+    class FakeCompletions:
+        async def create(self, **kwargs):
+            captured_prompts.append(kwargs["messages"])
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="Restarted nginx and verified no deleted libssl handles remain.",
+                            tool_calls=[
+                                SimpleNamespace(
+                                    id="tc-reopen-1",
+                                    function=SimpleNamespace(
+                                        name="finish_upgrade",
+                                        arguments=json.dumps(
+                                            {
+                                                "status": "completed",
+                                                "summary": "Restarted nginx and verified healthy with updated libssl.",
+                                            }
+                                        ),
+                                    ),
+                                )
+                            ],
+                        )
+                    )
+                ]
+            )
+
+    fake_openai = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+
+    class DummyConn:
+        def build_agent_context(self) -> str:
+            return "Target 'web-01' (Debian 12)"
+
+        async def collect_inventory(self) -> InventorySnapshot:
+            from app.connectors.base import DiscoveredSoftware
+
+            return InventorySnapshot(
+                os_info={"pretty_name": "Debian 12"},
+                items=[DiscoveredSoftware(name="nginx", version="1.24.0-2", ecosystem="Debian", source_type="deb")],
+            )
+
+        async def check_health(self, services=None) -> HealthCheckResult:
+            return HealthCheckResult(healthy=True, summary="nginx active", checks=[])
+
+    monkeypatch.setattr(ConnectorRegistry, "create", lambda *a, **kw: DummyConn())
+
+    runner = AIUpgradeRunner(
+        "reopen-j1",
+        ActiveJobHandle(job_id="reopen-j1"),
+        session_factory=db_session_factory,
+        vault=test_vault,
+        settings=test_settings,
+        openai_client=fake_openai,
+        resume_mode=True,
+        resume_instructions=resume_calls[0]["instructions"],
+        reopen_completed=True,
+        previous_summary=resume_calls[0]["previous_summary"],
+    )
+    await runner.run()
+
+    # Only 1 LLM call (straight to execution; skipped re-planning/approval gate!)
+    assert len(captured_prompts) == 1
+    prompt_text = "\n".join(str(m.get("content", "")) for m in captured_prompts[0])
+    assert "REOPEN the previously completed upgrade" in prompt_text
+    assert "OPERATOR REOPEN NOTE (PRIMARY OBJECTIVE FOR THIS FOLLOW-UP)" in prompt_text
+    assert "still holds old libssl in memory" in prompt_text
+    assert "Previous Completion Summary" in prompt_text
+    assert "assumed nginx reloaded automatically" in prompt_text
+    assert "Finished upgrading openssl." in prompt_text
+
+    async with db_session_factory() as check_db:
+        done = (await check_db.execute(select(UpgradeJob).where(UpgradeJob.id == "reopen-j1"))).scalar_one()
+        assert done.status == "completed"
+        assert "Restarted nginx" in done.summary
+        # Prior upgraded_packages & resolved_cves were preserved and merged with the follow-up nginx upgrade!
+        upgraded_names = {u["name"]: u for u in (done.diff_summary_json or {}).get("upgraded_packages", [])}
+        assert "openssl" in upgraded_names
+        assert "nginx" in upgraded_names
+        assert upgraded_names["nginx"]["to"] == "1.24.0-2"
+        assert "CVE-2026-0001" in (done.diff_summary_json or {}).get("resolved_cves", [])

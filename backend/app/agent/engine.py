@@ -283,6 +283,8 @@ class AIUpgradeRunner:
         openai_client: AsyncOpenAI | None = None,
         resume_mode: bool = False,
         resume_instructions: str = "",
+        reopen_completed: bool = False,
+        previous_summary: str = "",
         notifier: JobNotifier | None = None,
     ) -> None:
         self.job_id = job_id
@@ -294,6 +296,8 @@ class AIUpgradeRunner:
         self._injected_openai_client = openai_client
         self.resume_mode = resume_mode
         self.resume_instructions = resume_instructions
+        self.reopen_completed = reopen_completed
+        self.previous_summary = previous_summary
         self._notifier = notifier
         self._file_diffs: list[dict[str, str]] = []
         self._bg_tasks: set[asyncio.Task[Any]] = set()
@@ -403,8 +407,12 @@ class AIUpgradeRunner:
                 )
                 plan_md = job.plan_markdown
 
-                skip_planning = self.resume_mode and bool(plan_md)
-                if skip_planning and job.autonomy_mode in ("plan_approval", "interactive", "semi_autonomous"):
+                skip_planning = self.resume_mode and (self.reopen_completed or bool(plan_md))
+                if (
+                    skip_planning
+                    and not self.reopen_completed
+                    and job.autonomy_mode in ("plan_approval", "interactive", "semi_autonomous")
+                ):
                     # Resuming must never bypass the approval gate: only skip planning when this job's
                     # plan was actually approved before it was interrupted.
                     if not await _plan_was_approved(db, job.id, job.plan_markdown):
@@ -515,7 +523,9 @@ class AIUpgradeRunner:
                     "status_change",
                     {
                         "status": "upgrading",
-                        "message": "Resuming upgrade from previous checkpoint..."
+                        "message": "Reopening completed upgrade based on operator note..."
+                        if self.reopen_completed
+                        else "Resuming upgrade from previous checkpoint..."
                         if self.resume_mode
                         else "Executing upgrade plan with AI remediation agent...",
                     },
@@ -526,25 +536,49 @@ class AIUpgradeRunner:
                     prior_context = await self._build_resume_history(db, job.id)
 
                 scope_heading = "Obsolete / Leftover Packages Scope" if is_obsolete_cleanup else "Target CVEs / Scope"
-                action_verb = (
-                    "RESUME the previously interrupted obsolete-package cleanup"
-                    if (self.resume_mode and is_obsolete_cleanup)
-                    else "Execute the approved obsolete-package cleanup plan"
-                    if is_obsolete_cleanup
-                    else "RESUME the previously interrupted upgrade"
-                    if self.resume_mode
-                    else "Execute the approved upgrade plan"
-                )
-                initial_user_prompt = (
-                    f"{action_verb} for target '{target.name}'.\n\n"
-                    f"Plan:\n{plan_md or ('(continue cleaning up obsolete packages safely)' if is_obsolete_cleanup else '(continue upgrading selected CVEs safely)')}\n\n"
-                    f"{scope_heading}:\n{vuln_summary}\n\n"
-                    f"Pre-upgrade Backups Taken:\n"
-                    + ("\n".join(f"- id={b.id} provider={b.provider} ref={b.snapshot_ref}" for b in backups if b.status == "created") or "- None")
-                    + (f"\n\nOperator instructions: {job.user_instructions}" if job.user_instructions else "")
-                    + (f"\n\nPrior Execution Transcript (continue cleanly from where this left off; do NOT redo already-completed steps unless needed, finish remaining work, verify health, and clean up any temp files):\n{prior_context}" if prior_context else "")
-                    + (f"\n\nOperator resume note: {self.resume_instructions}" if self.resume_instructions else "")
-                )
+                if self.reopen_completed:
+                    prev_summary_text = (self.previous_summary or job.summary or "").strip()
+                    action_verb = (
+                        "REOPEN the previously completed obsolete-package cleanup based on the operator's follow-up note"
+                        if is_obsolete_cleanup
+                        else "REOPEN the previously completed upgrade based on the operator's follow-up note"
+                    )
+                    initial_user_prompt = (
+                        f"{action_verb} for target '{target.name}'.\n\n"
+                        f"OPERATOR REOPEN NOTE (PRIMARY OBJECTIVE FOR THIS FOLLOW-UP):\n"
+                        f"{self.resume_instructions}\n\n"
+                        f"Important reopen instructions:\n"
+                        f"- The operator reopened this previously completed job because something was missed, assumed incorrectly, or needs follow-up.\n"
+                        f"- Re-verify the LIVE target state directly via tools — do NOT blindly trust prior assumptions from the previous completion summary.\n"
+                        f"- Address every point in the operator's reopen note thoroughly, verify service health, clean up any temporary files, and only call `finish_upgrade` once the operator's follow-up note is fully resolved.\n\n"
+                        f"Original Plan:\n{plan_md or ('(obsolete package cleanup)' if is_obsolete_cleanup else '(upgrade selected CVEs safely)')}\n\n"
+                        f"{scope_heading}:\n{vuln_summary}\n\n"
+                        f"Pre-upgrade Backups Taken:\n"
+                        + ("\n".join(f"- id={b.id} provider={b.provider} ref={b.snapshot_ref}" for b in backups if b.status == "created") or "- None")
+                        + (f"\n\nOriginal operator instructions: {job.user_instructions}" if job.user_instructions else "")
+                        + (f"\n\nPrevious Completion Summary (review critically against the operator's reopen note):\n{prev_summary_text}" if prev_summary_text else "")
+                        + (f"\n\nPrior Execution Transcript:\n{prior_context}" if prior_context else "")
+                    )
+                else:
+                    action_verb = (
+                        "RESUME the previously interrupted obsolete-package cleanup"
+                        if (self.resume_mode and is_obsolete_cleanup)
+                        else "Execute the approved obsolete-package cleanup plan"
+                        if is_obsolete_cleanup
+                        else "RESUME the previously interrupted upgrade"
+                        if self.resume_mode
+                        else "Execute the approved upgrade plan"
+                    )
+                    initial_user_prompt = (
+                        f"{action_verb} for target '{target.name}'.\n\n"
+                        f"Plan:\n{plan_md or ('(continue cleaning up obsolete packages safely)' if is_obsolete_cleanup else '(continue upgrading selected CVEs safely)')}\n\n"
+                        f"{scope_heading}:\n{vuln_summary}\n\n"
+                        f"Pre-upgrade Backups Taken:\n"
+                        + ("\n".join(f"- id={b.id} provider={b.provider} ref={b.snapshot_ref}" for b in backups if b.status == "created") or "- None")
+                        + (f"\n\nOperator instructions: {job.user_instructions}" if job.user_instructions else "")
+                        + (f"\n\nPrior Execution Transcript (continue cleanly from where this left off; do NOT redo already-completed steps unless needed, finish remaining work, verify health, and clean up any temp files):\n{prior_context}" if prior_context else "")
+                        + (f"\n\nOperator resume note: {self.resume_instructions}" if self.resume_instructions else "")
+                    )
 
                 messages: list[dict[str, Any]] = [
                     {
@@ -727,6 +761,45 @@ class AIUpgradeRunner:
                             if name not in pre_packages
                         ]
                         resolved_cves = sorted(pre_open_cves - post_open_cves)
+
+                        if self.resume_mode and isinstance(job.diff_summary_json, dict) and job.diff_summary_json:
+                            prev_diff = job.diff_summary_json
+                            upg_by_name: dict[str, dict[str, str]] = {}
+                            for item in prev_diff.get("upgraded_packages") or []:
+                                if isinstance(item, dict) and item.get("name"):
+                                    upg_by_name[str(item["name"])] = {
+                                        "name": str(item["name"]),
+                                        "from": str(item.get("from", "")),
+                                        "to": str(item.get("to", "")),
+                                    }
+                            for item in upgraded:
+                                name = item["name"]
+                                if name in upg_by_name:
+                                    upg_by_name[name]["to"] = item["to"]
+                                else:
+                                    upg_by_name[name] = item
+                            upgraded = list(upg_by_name.values())
+
+                            rem_by_name = {
+                                str(item["name"]): item
+                                for item in (prev_diff.get("removed_packages") or [])
+                                if isinstance(item, dict) and item.get("name")
+                            }
+                            for item in removed:
+                                rem_by_name[item["name"]] = item
+                            removed = list(rem_by_name.values())
+
+                            add_by_name = {
+                                str(item["name"]): item
+                                for item in (prev_diff.get("added_packages") or [])
+                                if isinstance(item, dict) and item.get("name")
+                            }
+                            for item in added:
+                                add_by_name[item["name"]] = item
+                            added = list(add_by_name.values())
+
+                            prior_resolved = [str(c) for c in (prev_diff.get("resolved_cves") or []) if c]
+                            resolved_cves = sorted(set(prior_resolved) | set(resolved_cves))
 
                         diff_summary = {
                             "upgraded_packages": upgraded[:200],
@@ -1710,6 +1783,8 @@ class AIUpgradeManager:
         openai_client: AsyncOpenAI | None = None,
         resume_mode: bool = False,
         resume_instructions: str = "",
+        reopen_completed: bool = False,
+        previous_summary: str = "",
     ) -> ActiveJobHandle:
         cfg = settings or get_settings()
         sf = session_factory or get_session_factory()
@@ -1723,6 +1798,8 @@ class AIUpgradeManager:
             openai_client=openai_client,
             resume_mode=resume_mode,
             resume_instructions=resume_instructions,
+            reopen_completed=reopen_completed,
+            previous_summary=previous_summary,
             notifier=self._notifier,
         )
 
@@ -1744,6 +1821,8 @@ class AIUpgradeManager:
         *,
         vault: CredentialVault,
         instructions: str = "",
+        reopen_completed: bool = False,
+        previous_summary: str = "",
         settings: Settings | None = None,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
         openai_client: AsyncOpenAI | None = None,
@@ -1761,6 +1840,8 @@ class AIUpgradeManager:
             openai_client=openai_client,
             resume_mode=True,
             resume_instructions=instructions,
+            reopen_completed=reopen_completed,
+            previous_summary=previous_summary,
         )
 
     def start_rolling_wave(
