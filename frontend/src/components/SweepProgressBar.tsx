@@ -155,7 +155,7 @@ export function SweepProgressBar() {
             <button
               onClick={() => setFinished(null)}
               aria-label="Dismiss"
-              className="ml-auto shrink-0 p-2 -m-1.5 lg:p-1 lg:-m-0.5 rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-100"
+              className="ml-auto shrink-0 p-2 -my-1.5 -mr-1.5 lg:p-1 lg:-my-0.5 lg:-mr-0.5 rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-100"
             >
               <X className="w-3.5 h-3.5" />
             </button>
