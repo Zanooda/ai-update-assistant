@@ -390,6 +390,14 @@
     transform: none;
   }
 }
+@keyframes ua-indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
 @keyframes ua-rise {
   from {
     opacity: 0;

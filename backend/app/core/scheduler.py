@@ -49,6 +49,8 @@ class PeriodicScanScheduler:
         self.last_summary: dict[str, Any] = {}
         self._last_prune_at: datetime | None = None
         self._sweep_notifier: Any = None
+        # Live progress of the current (or last) sweep, polled by the UI progress bar.
+        self.progress: dict[str, Any] | None = None
 
     def set_sweep_notifier(self, notifier: Any) -> None:
         self._sweep_notifier = notifier
@@ -76,6 +78,7 @@ class PeriodicScanScheduler:
             "last_run_at": self.last_run_at.isoformat() if self.last_run_at else None,
             "next_run_at": self.next_run_at.isoformat() if self.next_run_at else None,
             "last_summary": self.last_summary,
+            "progress": dict(self.progress) if self.progress else None,
         }
 
     async def _loop(self, settings: Settings) -> None:
@@ -137,13 +140,38 @@ class PeriodicScanScheduler:
         settings: Settings | None = None,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
         vault: CredentialVault | None = None,
+        collect_inventory: bool | None = None,
+        scan_cves: bool | None = None,
+        trigger: str = "scheduled",
     ) -> dict[str, Any]:
-        """Execute one inventory + CVE scan sweep across all configured targets."""
+        """Execute one inventory + CVE scan sweep across all configured targets.
+
+        ``collect_inventory`` / ``scan_cves`` override the schedule config for a manual run
+        (e.g. "inventory all" or "scan all" from the UI). Progress is published in ``self.progress``.
+        """
         if self._sweep_lock.locked():
             return {"status": "already_running", **self.last_summary}
 
         async with self._sweep_lock:
             self.is_running = True
+            # Publish progress immediately so a UI that triggered the sweep sees it at once.
+            self.progress = {
+                "trigger": trigger,
+                "collect_inventory": collect_inventory,
+                "scan_cves": scan_cves,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "finished_at": None,
+                "targets_total": 0,
+                "targets_done": 0,
+                "steps_total": 0,
+                "steps_done": 0,
+                "succeeded": 0,
+                "failed": 0,
+                "current_target_id": None,
+                "current_target_name": None,
+                "current_phase": "preparing",
+                "errors": [],
+            }
             cfg = settings or get_settings()
             sf = session_factory or get_session_factory()
             vlt = vault or CredentialVault(cfg.vault_master_key)
@@ -162,17 +190,27 @@ class PeriodicScanScheduler:
                         await db.execute(select(AppSetting).where(AppSetting.key == "scanner_config"))
                     ).scalar_one_or_none()
                     scfg = scanner_row.value_json if scanner_row else {}
-                    target_ids = [
-                        row[0] for row in (await db.execute(select(Target.id))).all()
-                    ]
+                    target_rows = (await db.execute(select(Target.id, Target.name).order_by(Target.name))).all()
+                    target_ids = [row[0] for row in target_rows]
+                    target_names = {row[0]: row[1] for row in target_rows}
 
-                do_inventory = bool(sched.get("collect_inventory", True))
-                do_scan = bool(sched.get("scan_cves", True))
+                do_inventory = bool(sched.get("collect_inventory", True)) if collect_inventory is None else collect_inventory
+                do_scan = bool(sched.get("scan_cves", True)) if scan_cves is None else scan_cves
+                phases_per_target = int(do_inventory) + int(do_scan)
+                prog = self.progress
+                prog.update(
+                    collect_inventory=do_inventory,
+                    scan_cves=do_scan,
+                    targets_total=len(target_ids),
+                    steps_total=len(target_ids) * phases_per_target,
+                )
 
                 for tid in target_ids:
                     if self._stop_event.is_set():
                         break
                     scanned += 1
+                    steps_before = prog["steps_done"]
+                    prog.update(current_target_id=tid, current_target_name=target_names.get(tid) or tid)
                     try:
                         async with sf() as db:
                             target = (await db.execute(select(Target).where(Target.id == tid))).scalar_one_or_none()
@@ -180,11 +218,14 @@ class PeriodicScanScheduler:
                                 continue
 
                             if do_inventory:
+                                prog["current_phase"] = "inventory"
                                 connector = ConnectorRegistry.create(target, db, vlt)
                                 snapshot = await connector.collect_inventory()
                                 await replace_target_inventory(db, target, snapshot)
+                                prog["steps_done"] += 1
 
                             if do_scan:
+                                prog["current_phase"] = "scan"
                                 orchestrator = HybridScanOrchestrator(
                                     cfg,
                                     osv_enabled=scfg.get("osv_enabled", True),
@@ -198,10 +239,16 @@ class PeriodicScanScheduler:
                                     if job is not None:
                                         auto_jobs_started += 1
                                         auto_remediated_target_ids.add(tid)
+                                prog["steps_done"] += 1
                             succeeded += 1
+                            prog["succeeded"] = succeeded
                     except Exception as exc:
                         failed += 1
                         errors.append({"target_id": tid, "error": str(exc)})
+                        prog["failed"] = failed
+                        prog["errors"] = (
+                            prog["errors"] + [{"target_id": tid, "target_name": target_names.get(tid) or tid, "error": str(exc)[:300]}]
+                        )[-10:]
                         logger.warning("Scheduled sweep failed for target %s: %s", tid, exc)
                         try:
                             async with sf() as db:
@@ -212,11 +259,22 @@ class PeriodicScanScheduler:
                                     await db.commit()
                         except Exception:
                             pass
+                    finally:
+                        # A failed or skipped target still counts all its steps as processed.
+                        prog["steps_done"] = steps_before + phases_per_target
+                        prog["targets_done"] += 1
 
-                self.last_run_at = datetime.now(timezone.utc)
+                prog.update(current_target_id=None, current_target_name=None, current_phase="finishing")
+                finished_at = datetime.now(timezone.utc)
+                # Only a full sweep resets the periodic schedule; a partial manual run must not delay CVE scans.
+                if do_inventory and do_scan:
+                    self.last_run_at = finished_at
                 self.last_summary = {
                     "started_at": started.isoformat(),
-                    "finished_at": self.last_run_at.isoformat(),
+                    "finished_at": finished_at.isoformat(),
+                    "trigger": trigger,
+                    "collect_inventory": do_inventory,
+                    "scan_cves": do_scan,
                     "targets_total": len(target_ids),
                     "scanned": scanned,
                     "succeeded": succeeded,
@@ -288,6 +346,13 @@ class PeriodicScanScheduler:
                         logger.warning("Sweep notifier warning", exc_info=True)
                 return self.last_summary
             finally:
+                if self.progress is not None:
+                    self.progress.update(
+                        current_target_id=None,
+                        current_target_name=None,
+                        current_phase="done",
+                        finished_at=datetime.now(timezone.utc).isoformat(),
+                    )
                 self.is_running = False
 
 
