@@ -1959,3 +1959,33 @@ async def test_reopen_completed_job_with_note_api_and_runner(db_session_factory,
         assert "nginx" in upgraded_names
         assert upgraded_names["nginx"]["to"] == "1.24.0-2"
         assert "CVE-2026-0001" in (done.diff_summary_json or {}).get("resolved_cves", [])
+
+
+@pytest.mark.asyncio
+async def test_reconcile_orphaned_scans_on_startup(db_session_factory):
+    """ScanRuns left "running" by a restart are marked failed; finished runs are untouched."""
+    from app.main import reconcile_orphaned_scans
+    from app.models.models import ScanRun, Target
+
+    async with db_session_factory() as db:
+        t = Target(id="orphan-scan-target", name="node-02", target_type="linux_ssh", status="online")
+        db.add(t)
+        db.add_all(
+            [
+                ScanRun(id="scan-orphan-1", target_id=t.id, status="running"),
+                ScanRun(id="scan-done-1", target_id=t.id, status="completed"),
+            ]
+        )
+        await db.commit()
+
+    assert await reconcile_orphaned_scans(db_session_factory) == 1
+
+    async with db_session_factory() as db:
+        s1 = (await db.execute(select(ScanRun).where(ScanRun.id == "scan-orphan-1"))).scalar_one()
+        s2 = (await db.execute(select(ScanRun).where(ScanRun.id == "scan-done-1"))).scalar_one()
+        assert s1.status == "failed"
+        assert "server restart" in (s1.error_message or "").lower()
+        assert s1.finished_at is not None
+        assert s2.status == "completed"
+
+    assert await reconcile_orphaned_scans(db_session_factory) == 0

@@ -20,7 +20,7 @@ from app.core.config import get_settings
 from app.core.database import create_tables, get_session_factory, init_engine
 from app.core.scheduler import periodic_scheduler
 from app.core.telegram_bot import telegram_bot
-from app.models.models import UpgradeEvent, UpgradeJob, User
+from app.models.models import ScanRun, UpgradeEvent, UpgradeJob, User
 
 logger = logging.getLogger(__name__)
 _TERMINAL_JOB_STATUSES = ("completed", "failed", "cancelled", "rolled_back")
@@ -62,6 +62,25 @@ async def reconcile_orphaned_jobs(session_factory) -> int:
         return len(orphans)
 
 
+async def reconcile_orphaned_scans(session_factory) -> int:
+    """Mark ScanRuns still "running" from a prior process as failed.
+
+    Scans run in-process, so nothing can still be working on them after a restart; without this they
+    would show as running forever.
+    """
+    now = datetime.now(timezone.utc)
+    async with session_factory() as db:
+        orphans = (await db.execute(select(ScanRun).where(ScanRun.status == "running"))).scalars().all()
+        for run in orphans:
+            run.status = "failed"
+            run.error_message = "Interrupted by server restart."
+            run.finished_at = now
+        if orphans:
+            await db.commit()
+            logger.warning("Reconciled %d orphaned scan run(s) after server restart", len(orphans))
+        return len(orphans)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     cfg = get_settings()
@@ -69,6 +88,7 @@ async def lifespan(_app: FastAPI):
     await create_tables()
     sf = get_session_factory()
     await reconcile_orphaned_jobs(sf)
+    await reconcile_orphaned_scans(sf)
 
     # Optional env-based admin bootstrap if configured and no users exist yet
     if cfg.bootstrap_admin_username and cfg.bootstrap_admin_password:
