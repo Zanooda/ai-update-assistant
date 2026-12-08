@@ -7,7 +7,7 @@ import {
   PackageSearch,
   Pencil,
   Plus,
-  RefreshCw,
+  ScanSearch,
   ShieldAlert,
   Trash2,
   Wifi,
@@ -404,7 +404,7 @@ export function TargetsPage() {
                 [
                   { mode: 'inventory', label: 'Inventory all', title: 'Re-collect the software inventory of every target', Icon: PackageSearch },
                   { mode: 'scan', label: 'Scan all', title: 'Run a CVE scan on every target', Icon: ShieldAlert },
-                  { mode: 'all', label: 'Inventory + scan all', title: 'Re-collect inventory, then CVE-scan every target', Icon: RefreshCw },
+                  { mode: 'all', label: 'Inventory + scan all', title: 'Re-collect inventory, then CVE-scan every target', Icon: ScanSearch },
                 ] as const
               ).map(({ mode, label, title, Icon }) => (
                 <button
