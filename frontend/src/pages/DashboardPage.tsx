@@ -181,7 +181,8 @@ export function DashboardPage() {
         <div className="flex items-center gap-2">
           <button
             onClick={() => load(false)}
-            aria-label="Refresh"
+            aria-label="Reload"
+            title="Reload"
             className="h-8 w-8 rounded-md border border-line bg-surface text-slate-600 hover:text-slate-900 inline-flex items-center justify-center"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />
