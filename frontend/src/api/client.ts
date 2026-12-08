@@ -8,6 +8,8 @@ import type {
   DashboardSummary,
   ScanRun,
   SoftwareItem,
+  SweepMode,
+  SweepStatus,
   Target,
   UpgradeEvent,
   UpgradeJob,
@@ -311,8 +313,11 @@ export const api = {
   testAI: () => request<{ ok: boolean; message: string; reply?: string }>('/api/settings/test-ai', { method: 'POST' }),
   testTelegram: () =>
     request<{ ok: boolean; message: string; bot_username?: string }>('/api/settings/test-telegram', { method: 'POST' }),
-  runFleetSweep: () =>
-    request<{ ok: boolean; started: boolean; message: string }>('/api/settings/run-sweep', { method: 'POST' }),
+  runFleetSweep: (mode: SweepMode = 'schedule') =>
+    request<{ ok: boolean; started: boolean; message: string }>(`/api/settings/run-sweep?mode=${mode}`, {
+      method: 'POST',
+    }),
+  getSweepStatus: () => request<SweepStatus>('/api/settings/sweep-status'),
   getDbStats: () =>
     request<{
       db_size_bytes: number;

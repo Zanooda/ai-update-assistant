@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from '../types';
+import { SweepProgressBar } from './SweepProgressBar';
 import { useIsClassic, useTheme, type ThemeChoice } from './theme';
 
 interface LayoutProps {
@@ -213,6 +214,7 @@ export function Layout({ user, onLogout }: LayoutProps) {
       )}
 
       <main className="flex-1 min-w-0">
+        <SweepProgressBar />
         <div
           key={location.pathname}
           className="animate-[ua-fade_160ms_ease-out_backwards] w-full max-w-[1680px] mx-auto px-[max(1rem,env(safe-area-inset-left))] py-4 sm:px-6 lg:px-8 lg:py-7 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-6 lg:pb-8"

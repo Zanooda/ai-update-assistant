@@ -239,12 +239,7 @@ export interface AppSettings {
     collect_inventory: boolean;
     scan_cves: boolean;
   };
-  schedule_status: {
-    is_running: boolean;
-    last_run_at: string | null;
-    next_run_at: string | null;
-    last_summary: Record<string, any>;
-  };
+  schedule_status: SweepStatus;
   telegram?: {
     enabled: boolean;
     allowed_chat_ids: string[];
@@ -290,4 +285,32 @@ export interface TrendPoint {
   medium: number;
   low: number;
   targets: number;
+}
+
+export type SweepMode = 'schedule' | 'all' | 'inventory' | 'scan';
+
+export interface SweepProgress {
+  trigger: string;
+  collect_inventory: boolean | null;
+  scan_cves: boolean | null;
+  started_at: string;
+  finished_at: string | null;
+  targets_total: number;
+  targets_done: number;
+  steps_total: number;
+  steps_done: number;
+  succeeded: number;
+  failed: number;
+  current_target_id: string | null;
+  current_target_name: string | null;
+  current_phase: 'preparing' | 'inventory' | 'scan' | 'finishing' | 'done';
+  errors: { target_id: string; target_name?: string; error: string }[];
+}
+
+export interface SweepStatus {
+  is_running: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  last_summary: Record<string, any>;
+  progress?: SweepProgress | null;
 }

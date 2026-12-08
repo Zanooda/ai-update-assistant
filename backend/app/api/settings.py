@@ -290,16 +290,50 @@ async def update_app_settings(
     return await get_app_settings(db=db, vault=vault, settings=settings)
 
 
+_SWEEP_MODES: dict[str, tuple[bool | None, bool | None, str]] = {
+    # mode -> (collect_inventory, scan_cves, label); None = use the schedule config
+    "schedule": (None, None, "Fleet inventory & CVE sweep"),
+    "all": (True, True, "Inventory & CVE scan of all targets"),
+    "inventory": (True, False, "Inventory of all targets"),
+    "scan": (False, True, "CVE scan of all targets"),
+}
+_sweep_tasks: set[asyncio.Task] = set()
+
+
 @router.post("/settings/run-sweep")
 async def trigger_fleet_sweep(
+    mode: str = "schedule",
     settings: Settings = Depends(get_settings),
     vault: CredentialVault = Depends(get_vault),
     _: User = Depends(get_current_user),
 ) -> dict:
+    if mode not in _SWEEP_MODES:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown sweep mode: {mode}")
     if periodic_scheduler.is_running:
         return {"ok": True, "started": False, "message": "A fleet inventory & CVE sweep is already running."}
-    asyncio.create_task(periodic_scheduler.run_sweep(settings=settings, vault=vault))
-    return {"ok": True, "started": True, "message": "Fleet inventory & CVE sweep started in background."}
+    collect_inventory, scan_cves, label = _SWEEP_MODES[mode]
+    task = asyncio.create_task(
+        periodic_scheduler.run_sweep(
+            settings=settings,
+            vault=vault,
+            collect_inventory=collect_inventory,
+            scan_cves=scan_cves,
+            trigger=f"manual:{mode}",
+        ),
+        name=f"manual-sweep-{mode}",
+    )
+    _sweep_tasks.add(task)
+    task.add_done_callback(_sweep_tasks.discard)
+    # Let the task take the sweep lock and publish its progress before we answer,
+    # so the UI's first status poll already sees the running sweep.
+    await asyncio.sleep(0)
+    return {"ok": True, "started": True, "message": f"{label} started in background."}
+
+
+@router.get("/settings/sweep-status")
+async def get_sweep_status(_: User = Depends(get_current_user)) -> dict:
+    """Lightweight status for the UI progress bar (polled while a sweep runs)."""
+    return periodic_scheduler.status_dict()
 
 
 @router.post("/settings/test-telegram")

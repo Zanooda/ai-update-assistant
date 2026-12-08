@@ -7,6 +7,7 @@ import {
   PackageSearch,
   Pencil,
   Plus,
+  RefreshCw,
   ShieldAlert,
   Trash2,
   Wifi,
@@ -16,12 +17,14 @@ import { api } from '../api/client';
 import { JumphostChainPill, StatusBadge, TargetTypeIcon } from '../components/Badges';
 import { ResizableTh, useColumnWidths } from '../components/ResizableTable';
 import { SortableTh, sortTargets, type SortDir, type TargetSortKey } from '../components/SortableHeader';
+import { SWEEP_PROGRESS_EVENT, SWEEP_STARTED_EVENT } from '../components/SweepProgressBar';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import type {
   AutonomyMode,
   AutoRemediateSeverity,
   ConnectionTestResponse,
   Credential,
+  SweepMode,
   Target,
   TargetType,
 } from '../types';
@@ -39,6 +42,8 @@ export function TargetsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, ConnectionTestResponse>>({});
   const [error, setError] = useState('');
+  const [sweepRunning, setSweepRunning] = useState(false);
+  const [sweepStarting, setSweepStarting] = useState<SweepMode | null>(null);
 
   // Sort state (persisted per browser)
   const [sortKey, setSortKey] = useState<TargetSortKey>(() => {
@@ -111,9 +116,14 @@ export function TargetsPage() {
 
   const load = async (silent = false) => {
     try {
-      const [t, c] = await Promise.all([api.listTargets(), api.listCredentials()]);
+      const [t, c, sw] = await Promise.all([
+        api.listTargets(),
+        api.listCredentials(),
+        api.getSweepStatus().catch(() => null),
+      ]);
       setTargets(t);
       setCreds(c);
+      if (sw) setSweepRunning(sw.is_running);
     } catch (err: any) {
       if (!silent) setError(err.message);
     }
@@ -124,6 +134,28 @@ export function TargetsPage() {
   }, []);
 
   useAutoRefresh(() => load(true), 10000, { enabled: !showModal && !showImportModal && busyId === null });
+
+  // Refresh the table whenever the fleet sweep finishes a host (or the whole run).
+  useEffect(() => {
+    const onProgress = () => void load(true);
+    window.addEventListener(SWEEP_PROGRESS_EVENT, onProgress);
+    return () => window.removeEventListener(SWEEP_PROGRESS_EVENT, onProgress);
+  }, []);
+
+  const startSweep = async (mode: SweepMode) => {
+    setSweepStarting(mode);
+    setError('');
+    try {
+      const res = await api.runFleetSweep(mode);
+      if (!res.started) setError(res.message);
+      setSweepRunning(true);
+      window.dispatchEvent(new Event(SWEEP_STARTED_EVENT));
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSweepStarting(null);
+    }
+  };
 
   const sshCreds = creds.filter((c) => c.kind === 'ssh');
   const hyperCreds = creds.filter((c) => c.kind === 'hypervisor_proxmox' || c.kind === 'hypervisor_hetzner' || c.kind === 'kubeconfig');
@@ -362,6 +394,32 @@ export function TargetsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {targets.length > 0 && (
+            <div
+              role="group"
+              aria-label="Run on all targets"
+              className="inline-flex rounded-lg border border-slate-300 bg-surface overflow-hidden divide-x divide-slate-300"
+            >
+              {(
+                [
+                  { mode: 'inventory', label: 'Inventory all', title: 'Re-collect the software inventory of every target', Icon: PackageSearch },
+                  { mode: 'scan', label: 'Scan all', title: 'Run a CVE scan on every target', Icon: ShieldAlert },
+                  { mode: 'all', label: 'Inventory + scan all', title: 'Re-collect inventory, then CVE-scan every target', Icon: RefreshCw },
+                ] as const
+              ).map(({ mode, label, title, Icon }) => (
+                <button
+                  key={mode}
+                  onClick={() => startSweep(mode)}
+                  disabled={sweepRunning || sweepStarting !== null}
+                  title={sweepRunning ? 'A fleet sweep is already running' : title}
+                  className="px-3 py-1.5 min-h-11 sm:min-h-0 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-1.5"
+                >
+                  <Icon className={`w-3.5 h-3.5 ${sweepStarting === mode ? 'animate-spin' : ''}`} />
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           <button
             onClick={() => {
               setImportMsg('');
