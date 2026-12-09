@@ -9,7 +9,7 @@ from openai import AsyncOpenAI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.engine import resolve_ai_config
+from app.agent.engine import format_exception_detail, resolve_ai_config
 from app.api.deps import get_vault
 from app.core.app_backup import export_encrypted_backup, restore_encrypted_backup
 from app.core.auth import get_current_user
@@ -353,24 +353,29 @@ async def test_ai_connection(
     _: User = Depends(get_current_user),
 ) -> dict:
     cfg = await resolve_ai_config(db, vault, settings)
-    client = AsyncOpenAI(base_url=cfg["base_url"], api_key=cfg["api_key"])
-    try:
-        resp = await client.chat.completions.create(
-            model=cfg["model"],
-            messages=[{"role": "user", "content": "Reply with OK"}],
-            max_tokens=10,
-        )
-        reply = resp.choices[0].message.content or "OK"
-        return {
-            "ok": True,
-            "message": f"Connected to {cfg['base_url']} (model: {cfg['model']})",
-            "reply": reply.strip(),
-        }
-    except Exception as exc:
-        return {
-            "ok": False,
-            "message": f"AI connection failed: {exc}",
-        }
+    async with AsyncOpenAI(
+        base_url=cfg["base_url"],
+        api_key=cfg["api_key"],
+        timeout=30.0,
+        max_retries=1,
+    ) as client:
+        try:
+            resp = await client.chat.completions.create(
+                model=cfg["model"],
+                messages=[{"role": "user", "content": "Reply with OK"}],
+                max_tokens=10,
+            )
+            reply = resp.choices[0].message.content or "OK"
+            return {
+                "ok": True,
+                "message": f"Connected to {cfg['base_url']} (model: {cfg['model']})",
+                "reply": reply.strip(),
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "message": f"AI connection failed: {format_exception_detail(exc)}",
+            }
 
 
 @router.post("/settings/backup/export")

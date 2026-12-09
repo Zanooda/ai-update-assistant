@@ -9,11 +9,20 @@ from datetime import datetime, timezone
 import difflib
 import json
 import logging
+import random
 import re
 import time
 from typing import Any
+import weakref
 
-from openai import AsyncOpenAI
+import httpx
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    RateLimitError,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -82,6 +91,78 @@ def is_transient_ssh_error(exc: Exception) -> bool:
             "ssh",
             "eof",
         )
+    )
+
+
+def format_exception_detail(exc: BaseException) -> str:
+    """Include the underlying transport cause when an SDK wrapper (e.g. APIConnectionError) hides it."""
+    base = str(exc).strip() or type(exc).__name__
+    cause = exc.__cause__
+    if cause is not None:
+        cause_type = type(cause).__name__
+        cause_msg = str(cause).strip()
+        detail = f"{cause_type}: {cause_msg}" if cause_msg else cause_type
+        if detail not in base:
+            return f"{base} ({detail})"
+    return base
+
+
+def is_transient_llm_error(exc: BaseException) -> bool:
+    """Return True for transient LLM transport, timeout, rate-limit, or 5xx errors worth retrying."""
+    if isinstance(
+        exc,
+        (APIConnectionError, APITimeoutError, RateLimitError, httpx.TransportError, ConnectionError, TimeoutError),
+    ):
+        return True
+    if isinstance(exc, APIStatusError):
+        return exc.status_code in (408, 409, 429) or exc.status_code >= 500
+    return False
+
+
+def _llm_retry_delay_seconds(
+    exc: BaseException,
+    attempt: int,
+    *,
+    base_delay: float = 1.5,
+    max_delay: float = 20.0,
+) -> float:
+    """Exponential backoff with jitter, honoring Retry-After when present."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        retry_after = headers.get("retry-after")
+        if retry_after:
+            try:
+                parsed = float(retry_after)
+                if 0 < parsed <= 60.0:
+                    return parsed
+            except (TypeError, ValueError):
+                pass
+    cap = min(max_delay, base_delay * (2**attempt))
+    return cap * (0.5 + 0.5 * random.random())
+
+
+def _create_openai_client(ai_cfg: dict[str, Any]) -> AsyncOpenAI:
+    """Create an AsyncOpenAI client tuned for concurrent, long-running upgrade jobs.
+
+    Uses a conservative keepalive_expiry so idle sockets aren't reused after long SSH/reboot
+    steps (avoiding RemoteProtocolError), and disables SDK-internal retries so AIUpgradeRunner
+    controls retries with semaphore release, jitter, operator status updates, and abort support.
+    """
+    http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(180.0, connect=20.0),
+        limits=httpx.Limits(
+            max_connections=20,
+            max_keepalive_connections=5,
+            keepalive_expiry=15.0,
+        ),
+        follow_redirects=True,
+    )
+    return AsyncOpenAI(
+        base_url=ai_cfg["base_url"],
+        api_key=ai_cfg["api_key"],
+        http_client=http_client,
+        max_retries=0,
     )
 
 
@@ -286,6 +367,9 @@ class AIUpgradeRunner:
         reopen_completed: bool = False,
         previous_summary: str = "",
         notifier: JobNotifier | None = None,
+        llm_semaphore: asyncio.Semaphore | None = None,
+        llm_retry_base_delay: float = 1.5,
+        llm_retry_max_delay: float = 20.0,
     ) -> None:
         self.job_id = job_id
         self.handle = handle
@@ -299,6 +383,9 @@ class AIUpgradeRunner:
         self.reopen_completed = reopen_completed
         self.previous_summary = previous_summary
         self._notifier = notifier
+        self._llm_semaphore = llm_semaphore
+        self._llm_retry_base_delay = llm_retry_base_delay
+        self._llm_retry_max_delay = llm_retry_max_delay
         self._file_diffs: list[dict[str, str]] = []
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._reboot_approved_this_run: bool = False
@@ -334,6 +421,85 @@ class AIUpgradeRunner:
             return work_task.result()
         return None
 
+    async def _sleep_abortable(self, seconds: float) -> bool:
+        """Sleep up to `seconds`, waking immediately if Abort is triggered. Returns True if aborted."""
+        if self.handle.aborted:
+            return True
+        if seconds <= 0:
+            return False
+        try:
+            await asyncio.wait_for(self.handle.abort_event.wait(), timeout=seconds)
+            return True
+        except asyncio.TimeoutError:
+            return self.handle.aborted
+
+    async def _call_llm_completion(
+        self,
+        db: AsyncSession,
+        job: UpgradeJob,
+        client: AsyncOpenAI,
+        *,
+        phase_status: str,
+        **kwargs: Any,
+    ) -> Any:
+        """Execute chat.completions.create with global concurrency throttling, abort support, and retries."""
+        max_retries = max(0, int(getattr(self.settings, "ai_max_retries", 5)))
+
+        for attempt in range(max_retries + 1):
+            if self.handle.aborted:
+                return None
+
+            sem = self._llm_semaphore
+            acquired = False
+            try:
+                if sem is not None:
+                    got_slot = await self._await_or_abort(sem.acquire())
+                    if got_slot:
+                        acquired = True
+                    if self.handle.aborted or not acquired:
+                        return None
+
+                return await self._await_or_abort(client.chat.completions.create(**kwargs))
+            except Exception as exc:
+                if not is_transient_llm_error(exc) or attempt >= max_retries or self.handle.aborted:
+                    raise
+                delay = _llm_retry_delay_seconds(
+                    exc,
+                    attempt,
+                    base_delay=self._llm_retry_base_delay,
+                    max_delay=self._llm_retry_max_delay,
+                )
+                detail = format_exception_detail(exc)
+                logger.warning(
+                    "Upgrade job %s transient LLM error (attempt %d/%d): %s — retrying in %.1fs",
+                    self.job_id,
+                    attempt + 1,
+                    max_retries + 1,
+                    detail,
+                    delay,
+                )
+                await self.hub.emit_event(
+                    db,
+                    job.id,
+                    "status_change",
+                    {
+                        "status": phase_status,
+                        "message": (
+                            f"AI endpoint connection interrupted ({detail}); "
+                            f"retrying ({attempt + 2}/{max_retries + 1}) in {delay:.1f}s..."
+                        ),
+                    },
+                )
+                if acquired and sem is not None:
+                    sem.release()
+                    acquired = False
+                if await self._sleep_abortable(delay):
+                    return None
+            finally:
+                if acquired and sem is not None:
+                    sem.release()
+        return None
+
     async def run(self) -> None:
         async with self.session_factory() as db:
             job = await self._get_job(db)
@@ -348,15 +514,14 @@ class AIUpgradeRunner:
             allow_auto_reboot = bool(getattr(target, "allow_auto_reboot", False))
             self._reboot_approved_this_run = allow_auto_reboot
 
+            owns_client = self._injected_openai_client is None
+            client: AsyncOpenAI | None = self._injected_openai_client
+
             try:
                 connector = ConnectorRegistry.create(target, db, self.vault)
                 ai_cfg = await resolve_ai_config(db, self.vault, self.settings)
-                client = self._injected_openai_client or AsyncOpenAI(
-                    base_url=ai_cfg["base_url"],
-                    api_key=ai_cfg["api_key"],
-                    timeout=180.0,
-                    max_retries=1,
-                )
+                if client is None:
+                    client = _create_openai_client(ai_cfg)
 
                 # Capture pre-upgrade software & CVE snapshot for before/after diff summary
                 pre_sw_rows = (
@@ -433,16 +598,15 @@ class AIUpgradeRunner:
                         if is_obsolete_cleanup
                         else "Generating structured upgrade plan...",
                     )
-                    plan_md = await self._await_or_abort(
-                        self._generate_plan(
-                            client,
-                            ai_cfg,
-                            target_context,
-                            vuln_summary,
-                            job,
-                            obsolete_cleanup=is_obsolete_cleanup,
-                            allow_auto_reboot=allow_auto_reboot,
-                        )
+                    plan_md = await self._generate_plan(
+                        db,
+                        client,
+                        ai_cfg,
+                        target_context,
+                        vuln_summary,
+                        job,
+                        obsolete_cleanup=is_obsolete_cleanup,
+                        allow_auto_reboot=allow_auto_reboot,
                     )
                     if self.handle.aborted or plan_md is None:
                         await self._cancel_job(db, job, target.name, "Aborted by operator")
@@ -616,14 +780,16 @@ class AIUpgradeRunner:
                         user_msg = self.handle.chat_queue.get_nowait()
                         messages.append({"role": "user", "content": f"[Operator live message]: {user_msg}"})
 
-                    completion = await self._await_or_abort(
-                        client.chat.completions.create(
-                            model=ai_cfg["model"],
-                            messages=messages,
-                            tools=AGENT_TOOLS,
-                            tool_choice="auto",
-                            **sampling_kwargs(ai_cfg),
-                        )
+                    completion = await self._call_llm_completion(
+                        db,
+                        job,
+                        client,
+                        phase_status=job.status or "upgrading",
+                        model=ai_cfg["model"],
+                        messages=messages,
+                        tools=AGENT_TOOLS,
+                        tool_choice="auto",
+                        **sampling_kwargs(ai_cfg),
                     )
                     if self.handle.aborted or completion is None:
                         await self._cancel_job(db, job, target.name, "Aborted by operator")
@@ -860,7 +1026,18 @@ class AIUpgradeRunner:
                 )
             except Exception as exc:
                 logger.exception("Upgrade job %s failed with unhandled error", self.job_id)
-                await self._fail_job(db, job, f"Upgrade engine error: {exc}", target_name=target_name)
+                await self._fail_job(
+                    db,
+                    job,
+                    f"Upgrade engine error: {format_exception_detail(exc)}",
+                    target_name=target_name,
+                )
+            finally:
+                if owns_client and client is not None:
+                    try:
+                        await client.close()
+                    except Exception:
+                        pass
 
     async def _build_resume_history(self, db: AsyncSession, job_id: str) -> str:
         """Build a concise summary of previously executed commands/messages for clean job resume."""
@@ -885,6 +1062,7 @@ class AIUpgradeRunner:
 
     async def _generate_plan(
         self,
+        db: AsyncSession,
         client: AsyncOpenAI,
         ai_cfg: dict[str, Any],
         target_context: str,
@@ -893,7 +1071,7 @@ class AIUpgradeRunner:
         *,
         obsolete_cleanup: bool = False,
         allow_auto_reboot: bool = False,
-    ) -> str:
+    ) -> str | None:
         backup_note = (
             "Include pre-upgrade backup steps."
             if job.require_backup
@@ -939,7 +1117,11 @@ class AIUpgradeRunner:
                 f"CVEs / Packages to remediate:\n{vuln_summary}\n\n"
                 f"Additional instructions: {job.user_instructions or 'None'}"
             )
-        resp = await client.chat.completions.create(
+        resp = await self._call_llm_completion(
+            db,
+            job,
+            client,
+            phase_status="planning",
             model=ai_cfg["model"],
             **sampling_kwargs(ai_cfg),
             messages=[
@@ -947,6 +1129,8 @@ class AIUpgradeRunner:
                 {"role": "user", "content": user_prompt},
             ],
         )
+        if resp is None:
+            return None
         return resp.choices[0].message.content or (
             "Review obsolete packages, verify dependencies, and safely remove confirmed leftovers."
             if obsolete_cleanup
@@ -1769,6 +1953,19 @@ class AIUpgradeManager:
     def __init__(self) -> None:
         self._handles: dict[str, ActiveJobHandle] = {}
         self._notifier: JobNotifier | None = None
+        self._llm_semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = (
+            weakref.WeakKeyDictionary()
+        )
+
+    def _get_llm_semaphore(self, limit: int) -> asyncio.Semaphore:
+        capped = max(1, int(limit))
+        loop = asyncio.get_running_loop()
+        existing = self._llm_semaphores.get(loop)
+        if existing is not None and existing[0] == capped:
+            return existing[1]
+        sem = asyncio.Semaphore(capped)
+        self._llm_semaphores[loop] = (capped, sem)
+        return sem
 
     def set_notifier(self, notifier: JobNotifier | None) -> None:
         self._notifier = notifier
@@ -1789,6 +1986,7 @@ class AIUpgradeManager:
         cfg = settings or get_settings()
         sf = session_factory or get_session_factory()
         handle = ActiveJobHandle(job_id=job_id)
+        llm_semaphore = self._get_llm_semaphore(getattr(cfg, "ai_max_concurrent_requests", 2))
         runner = AIUpgradeRunner(
             job_id=job_id,
             handle=handle,
@@ -1801,6 +1999,7 @@ class AIUpgradeManager:
             reopen_completed=reopen_completed,
             previous_summary=previous_summary,
             notifier=self._notifier,
+            llm_semaphore=llm_semaphore,
         )
 
         async def _wrapped() -> None:

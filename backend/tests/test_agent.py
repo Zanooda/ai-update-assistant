@@ -356,3 +356,282 @@ async def test_periodic_scheduler_sweep_runs_inventory_and_scan(
         assert summary["scanned"] == 1
         assert summary["succeeded"] == 1
         assert summary["failed"] == 0
+
+
+def _make_api_connection_error(cause_exc: Exception) -> Exception:
+    import httpx
+    from openai import APIConnectionError
+
+    req = httpx.Request("POST", "https://llm.example/v1/chat/completions")
+    err = APIConnectionError(request=req)
+    err.__cause__ = cause_exc
+    return err
+
+
+@pytest.mark.asyncio
+async def test_llm_transient_connection_errors_retry_and_recover(
+    db_session_factory, test_vault, test_settings
+):
+    """Transient APIConnectionError during planning & execution retries transparently and completes."""
+    import httpx
+    from app.agent.engine import AIUpgradeRunner, ActiveJobHandle
+
+    async with db_session_factory() as db:
+        target = Target(name="retry-host-01", target_type="linux_ssh", autonomy_mode="autonomous")
+        db.add(target)
+        await db.flush()
+        job = UpgradeJob(target_id=target.id, autonomy_mode="autonomous", require_backup=False)
+        db.add(job)
+        await db.commit()
+        job_id = job.id
+
+    sequence: list[object] = [
+        _make_api_connection_error(httpx.ConnectError("All connection attempts failed")),
+        _make_completion("## Plan\nUpgrade curl."),
+        _make_api_connection_error(httpx.RemoteProtocolError("Server disconnected without sending a response.")),
+        _make_api_connection_error(httpx.ConnectError("All connection attempts failed")),
+        _make_completion(
+            "All done.",
+            [{"id": "c1", "name": "finish_upgrade", "arguments": {"status": "completed", "summary": "Recovered cleanly"}}],
+        ),
+    ]
+    calls = 0
+
+    async def _flaky_create(**kwargs):
+        nonlocal calls
+        calls += 1
+        nxt = sequence.pop(0)
+        if isinstance(nxt, BaseException):
+            raise nxt
+        return nxt
+
+    flaky_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_flaky_create)))
+    runner = AIUpgradeRunner(
+        job_id,
+        ActiveJobHandle(job_id=job_id),
+        session_factory=db_session_factory,
+        vault=test_vault,
+        settings=test_settings,
+        openai_client=flaky_client,  # type: ignore[arg-type]
+        llm_retry_base_delay=0.005,
+        llm_retry_max_delay=0.01,
+    )
+
+    with patch("app.agent.engine.ConnectorRegistry.create", side_effect=lambda t, d, v: _FakeConnector(t, d, v)):
+        await runner.run()
+
+    assert calls == 5
+    async with db_session_factory() as db:
+        j = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == job_id))).scalar_one()
+        events = (
+            await db.execute(select(UpgradeEvent).where(UpgradeEvent.job_id == job_id).order_by(UpgradeEvent.seq))
+        ).scalars().all()
+        assert j.status == "completed", f"Unexpected failure: {j.error_message}"
+        assert "Recovered cleanly" in (j.summary or "")
+        retry_notices = [
+            e.payload_json.get("message", "")
+            for e in events
+            if e.event_type == "status_change" and "retrying" in str(e.payload_json.get("message", "")).lower()
+        ]
+        assert len(retry_notices) == 3
+        assert any("ConnectError: All connection attempts failed" in m for m in retry_notices)
+        assert any("RemoteProtocolError" in m for m in retry_notices)
+
+
+@pytest.mark.asyncio
+async def test_llm_exhausted_connection_error_includes_underlying_cause_and_non_transient_fails_fast(
+    db_session_factory, test_vault, test_settings
+):
+    """Exhausted transient errors include the underlying transport cause; 400 BadRequestError does not retry."""
+    import httpx
+    from openai import BadRequestError
+    from app.agent.engine import AIUpgradeRunner, ActiveJobHandle
+
+    async with db_session_factory() as db:
+        t1 = Target(name="fail-conn-host", target_type="linux_ssh", autonomy_mode="autonomous")
+        t2 = Target(name="fail-400-host", target_type="linux_ssh", autonomy_mode="autonomous")
+        db.add_all([t1, t2])
+        await db.flush()
+        j1 = UpgradeJob(target_id=t1.id, autonomy_mode="autonomous", require_backup=False)
+        j2 = UpgradeJob(target_id=t2.id, autonomy_mode="autonomous", require_backup=False)
+        db.add_all([j1, j2])
+        await db.commit()
+        j1_id, j2_id = j1.id, j2.id
+
+    conn_attempts = 0
+
+    async def _always_conn_error(**kwargs):
+        nonlocal conn_attempts
+        conn_attempts += 1
+        raise _make_api_connection_error(httpx.ConnectError("All connection attempts failed"))
+
+    bad_req_attempts = 0
+
+    async def _always_400(**kwargs):
+        nonlocal bad_req_attempts
+        bad_req_attempts += 1
+        req = httpx.Request("POST", "https://llm.example/v1/chat/completions")
+        resp = httpx.Response(400, request=req)
+        raise BadRequestError("invalid model", response=resp, body={"error": {"message": "invalid model"}})
+
+    fast_settings = test_settings.model_copy(update={"ai_max_retries": 2})
+
+    r1 = AIUpgradeRunner(
+        j1_id,
+        ActiveJobHandle(job_id=j1_id),
+        session_factory=db_session_factory,
+        vault=test_vault,
+        settings=fast_settings,
+        openai_client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_always_conn_error))),  # type: ignore[arg-type]
+        llm_retry_base_delay=0.005,
+        llm_retry_max_delay=0.01,
+    )
+    r2 = AIUpgradeRunner(
+        j2_id,
+        ActiveJobHandle(job_id=j2_id),
+        session_factory=db_session_factory,
+        vault=test_vault,
+        settings=fast_settings,
+        openai_client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_always_400))),  # type: ignore[arg-type]
+        llm_retry_base_delay=0.005,
+        llm_retry_max_delay=0.01,
+    )
+
+    with patch("app.agent.engine.ConnectorRegistry.create", side_effect=lambda t, d, v: _FakeConnector(t, d, v)):
+        await r1.run()
+        await r2.run()
+
+    assert conn_attempts == 3  # 1 initial + 2 retries
+    assert bad_req_attempts == 1  # non-transient: zero retries
+    async with db_session_factory() as db:
+        saved1 = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == j1_id))).scalar_one()
+        saved2 = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == j2_id))).scalar_one()
+        assert saved1.status == "failed"
+        assert "ConnectError: All connection attempts failed" in (saved1.error_message or "")
+        assert saved2.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_jobs_respect_llm_concurrency_semaphore(
+    db_session_factory, test_vault, test_settings
+):
+    """Multiple concurrent host jobs must never exceed ai_max_concurrent_requests in-flight LLM calls."""
+    async with db_session_factory() as db:
+        job_ids: list[str] = []
+        for idx in range(5):
+            t = Target(name=f"conc-host-{idx}", target_type="linux_ssh", autonomy_mode="autonomous")
+            db.add(t)
+            await db.flush()
+            j = UpgradeJob(target_id=t.id, autonomy_mode="autonomous", require_backup=False)
+            db.add(j)
+            await db.flush()
+            job_ids.append(j.id)
+        await db.commit()
+
+    in_flight = 0
+    max_observed = 0
+
+    def _make_client():
+        step = 0
+
+        async def _create(**kwargs):
+            nonlocal in_flight, max_observed, step
+            in_flight += 1
+            max_observed = max(max_observed, in_flight)
+            try:
+                await asyncio.sleep(0.04)
+                step += 1
+                if step == 1:
+                    return _make_completion("## Plan\nUpgrade.")
+                return _make_completion(
+                    "Done.",
+                    [{"id": f"c{step}", "name": "finish_upgrade", "arguments": {"status": "completed", "summary": "OK"}}],
+                )
+            finally:
+                in_flight -= 1
+
+        return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_create)))
+
+    limited_settings = test_settings.model_copy(update={"ai_max_concurrent_requests": 2})
+    mgr = AIUpgradeManager()
+
+    with patch("app.agent.engine.ConnectorRegistry.create", side_effect=lambda t, d, v: _FakeConnector(t, d, v)):
+        handles = [
+            mgr.start_job(
+                jid,
+                vault=test_vault,
+                settings=limited_settings,
+                session_factory=db_session_factory,
+                openai_client=_make_client(),  # type: ignore[arg-type]
+            )
+            for jid in job_ids
+        ]
+        await asyncio.wait_for(asyncio.gather(*(h.task for h in handles if h.task)), timeout=15)
+
+    assert max_observed == 2
+    async with db_session_factory() as db:
+        for jid in job_ids:
+            j = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == jid))).scalar_one()
+            assert j.status == "completed", f"Job {jid} failed: {j.error_message}"
+
+
+@pytest.mark.asyncio
+async def test_abort_during_llm_retry_backoff_cancels_immediately(
+    db_session_factory, test_vault, test_settings
+):
+    """Triggering Abort while waiting between LLM retry attempts must cancel without waiting out backoff."""
+    import httpx
+    from app.agent.engine import AIUpgradeRunner, ActiveJobHandle
+
+    async with db_session_factory() as db:
+        t = Target(name="abort-backoff-host", target_type="linux_ssh", autonomy_mode="autonomous")
+        db.add(t)
+        await db.flush()
+        j = UpgradeJob(target_id=t.id, autonomy_mode="autonomous", require_backup=False)
+        db.add(j)
+        await db.commit()
+        job_id = j.id
+
+    first_failed = asyncio.Event()
+
+    async def _fail_once(**kwargs):
+        first_failed.set()
+        raise _make_api_connection_error(httpx.ConnectError("All connection attempts failed"))
+
+    handle = ActiveJobHandle(job_id=job_id)
+    runner = AIUpgradeRunner(
+        job_id,
+        handle,
+        session_factory=db_session_factory,
+        vault=test_vault,
+        settings=test_settings,
+        openai_client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_fail_once))),  # type: ignore[arg-type]
+        llm_retry_base_delay=30.0,
+        llm_retry_max_delay=30.0,
+    )
+
+    with patch("app.agent.engine.ConnectorRegistry.create", side_effect=lambda t, d, v: _FakeConnector(t, d, v)):
+        task = asyncio.create_task(runner.run())
+        await asyncio.wait_for(first_failed.wait(), timeout=5)
+        await asyncio.sleep(0.05)
+        handle.aborted = True
+        handle.abort_event.set()
+        await asyncio.wait_for(task, timeout=2.0)
+
+    async with db_session_factory() as db:
+        saved = (await db.execute(select(UpgradeJob).where(UpgradeJob.id == job_id))).scalar_one()
+        assert saved.status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_create_openai_client_builds_and_closes_cleanly():
+    """Real AsyncOpenAI client construction with custom httpx limits/timeouts must initialize and close cleanly."""
+    from app.agent.engine import _create_openai_client
+
+    client = _create_openai_client({"base_url": "https://llm.example/v1", "api_key": "test-key"})
+    try:
+        assert client.max_retries == 0
+        assert not client.is_closed()
+    finally:
+        await client.close()
+    assert client.is_closed()

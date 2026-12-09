@@ -43,6 +43,16 @@ class Settings(BaseSettings):
     ai_model: str = Field(default="gpt-4o")
     ai_temperature: float = Field(default=0.1)
     ai_max_iterations: int = Field(default=0)
+    ai_max_concurrent_requests: int = Field(
+        default=2,
+        ge=1,
+        description="Maximum simultaneous in-flight LLM API requests across concurrent upgrade jobs.",
+    )
+    ai_max_retries: int = Field(
+        default=5,
+        ge=0,
+        description="Maximum retry attempts for transient LLM connection, timeout, rate-limit, or 5xx errors.",
+    )
 
     # CVE Scanner settings
     osv_api_url: str = Field(default="https://api.osv.dev/v1")
