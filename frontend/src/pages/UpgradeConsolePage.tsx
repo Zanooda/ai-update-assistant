@@ -647,7 +647,7 @@ export function UpgradeConsolePage() {
       {/* Split Workbench */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Live Timeline & Terminal (2 cols) */}
-        <div className="lg:col-span-2 rounded-xl bg-surface border border-line shadow-card flex flex-col h-[70dvh] lg:h-[640px] min-h-[420px]">
+        <div className="lg:col-span-2 rounded-xl bg-surface border border-line shadow-card flex flex-col h-[70dvh] lg:h-[max(640px,calc(100dvh-13rem))] min-h-[420px]">
           <div className="px-4 py-3 border-b border-line flex items-center gap-2 text-xs font-semibold text-slate-800">
             <Terminal className="w-4 h-4 text-slate-600" />
             Live Execution Timeline & Terminal Output
