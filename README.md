@@ -31,8 +31,9 @@ A self-hosted fleet management, vulnerability intelligence, and AI-driven remedi
 - **Live Streaming, Resume & Diffs**: Real-time WebSocket terminal output, live operator chat steering, 1-click **Resume** for failed/interrupted jobs, and before/after package, resolved-CVE, and config-file diffs.
 - **Opt-In Pre-Upgrade Snapshots & Backups**: Off by default; enable per job or policy for ZFS/Btrfs/tarball/PostgreSQL host snapshots, Docker Compose config/digest pinning, Kubernetes manifest/Helm revision/Velero backups, and **Proxmox VE** / **Hetzner Cloud** VM snapshots with 1-click rollback.
 
-### 4. Interactive Telegram Bot
-- Connects via long-polling (no public inbound webhook required).
+### 4. Notifications (Telegram & Mattermost)
+- **Telegram bot** connects via long-polling (no public inbound webhook required), with interactive commands and inline approval buttons.
+- **Mattermost** sends CVE and upgrade job notifications through an incoming webhook or a bot account (channel ID + bot token).
 - Clean HTML notification cards with collapsible `<blockquote expandable>` upgrade plans and summaries, in-place inline button updates, and swipe-reply routing directly into active AI upgrade chats.
 - **Delta-only actionable CVE alerts**: Only notifies when *new* fixable urgent CVEs appear (never spams repeats on every sweep), with 1-tap `🔧 Fix <target>`, `🌊 Roll Fix All`, `✅ Acknowledge`, and `🔕 Mute CVE Alerts` buttons.
 - Interactive commands: `/status`, `/targets`, `/cves`, `/jobs`, `/sweep`, `/resume <job_id>`.
@@ -56,7 +57,7 @@ docker compose up --build -d
 ```
 
 1. Open **http://localhost:8080** and create the initial admin account.
-2. Go to **Settings** to configure your OpenAI-compatible AI endpoint (and optionally your Telegram Bot token & allowed Chat IDs).
+2. Go to **Settings** to configure your OpenAI-compatible AI endpoint (and optionally Telegram or Mattermost notifications).
 3. Add SSH / Kubeconfig / Hypervisor credentials in **Credentials**, add or import hosts in **Systems**, and run **Inventory → Scan CVEs**.
 
 > **Note:** On the first start, the `trivy` container downloads the Trivy vulnerability database (~60 MB) into the persistent `trivy_cache` Docker volume.

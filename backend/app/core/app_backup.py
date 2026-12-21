@@ -4,7 +4,7 @@ Exports and restores:
 - Credentials Vault (re-encrypted under a user-chosen backup passphrase via scrypt + AES-256-GCM,
   then re-encrypted under the destination instance's VAULT_MASTER_KEY on restore)
 - Targets (including SSH jumphost links, hypervisor links, health probes, and auto-remediation policies)
-- Global App Settings (AI provider + key, Telegram bot + token, Scanner config, Scheduler, Default autonomy)
+- Global App Settings (AI provider + key, Telegram bot + token, Mattermost webhook/bot, Scanner config, Scheduler, Default autonomy)
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ _BACKUP_AAD = b"update-assistant-backup:v1"
 _PORTABLE_SETTING_KEYS = (
     "ai_config",
     "telegram_config",
+    "mattermost_config",
     "scanner_config",
     "schedule_config",
     "default_autonomy_mode",
@@ -180,6 +181,21 @@ async def export_encrypted_backup(
             if enc:
                 try:
                     dec = vault.decrypt_dict(enc, associated_data="app_setting:telegram_config")
+                    val["bot_token"] = dec.get("bot_token", "")
+                except Exception:
+                    val["bot_token"] = ""
+        elif row.key == "mattermost_config" and isinstance(val, dict):
+            enc_hook = val.pop("encrypted_webhook_url", None)
+            if enc_hook:
+                try:
+                    dec = vault.decrypt_dict(enc_hook, associated_data="app_setting:mattermost_config")
+                    val["webhook_url"] = dec.get("webhook_url", "")
+                except Exception:
+                    val["webhook_url"] = ""
+            enc_tok = val.pop("encrypted_bot_token", None)
+            if enc_tok:
+                try:
+                    dec = vault.decrypt_dict(enc_tok, associated_data="app_setting:mattermost_config")
                     val["bot_token"] = dec.get("bot_token", "")
                 except Exception:
                     val["bot_token"] = ""
@@ -345,7 +361,7 @@ async def restore_encrypted_backup(
             t_by_name[name] = row
         restored_targets += 1
 
-    # 4. Restore portable app settings (re-encrypting AI API key and Telegram bot token)
+    # 4. Restore portable app settings (re-encrypting AI API key and notification secrets)
     restored_settings = 0
     for key, raw_val in settings_in.items():
         if key not in _PORTABLE_SETTING_KEYS:
@@ -363,6 +379,19 @@ async def restore_encrypted_backup(
             plain_tok = str(val.pop("bot_token", "") or "").strip()
             val["encrypted_bot_token"] = (
                 vault.encrypt_dict({"bot_token": plain_tok}, associated_data="app_setting:telegram_config")
+                if plain_tok
+                else None
+            )
+        elif key == "mattermost_config" and isinstance(val, dict):
+            plain_hook = str(val.pop("webhook_url", "") or "").strip()
+            plain_tok = str(val.pop("bot_token", "") or "").strip()
+            val["encrypted_webhook_url"] = (
+                vault.encrypt_dict({"webhook_url": plain_hook}, associated_data="app_setting:mattermost_config")
+                if plain_hook
+                else None
+            )
+            val["encrypted_bot_token"] = (
+                vault.encrypt_dict({"bot_token": plain_tok}, associated_data="app_setting:mattermost_config")
                 if plain_tok
                 else None
             )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import logging
@@ -18,12 +19,35 @@ from app.agent.engine import ai_upgrade_manager
 from app.core.auth import hash_password
 from app.core.config import get_settings
 from app.core.database import create_tables, get_session_factory, init_engine
+from app.core.mattermost import mattermost_notifier
 from app.core.scheduler import periodic_scheduler
 from app.core.telegram_bot import telegram_bot
 from app.models.models import ScanRun, UpgradeEvent, UpgradeJob, User
 
 logger = logging.getLogger(__name__)
 _TERMINAL_JOB_STATUSES = ("completed", "failed", "cancelled", "rolled_back")
+
+
+async def notify_job_event(event_kind: str, payload: dict) -> None:
+    results = await asyncio.gather(
+        telegram_bot.handle_job_event(event_kind, payload),
+        mattermost_notifier.handle_job_event(event_kind, payload),
+        return_exceptions=True,
+    )
+    for channel, result in zip(("telegram", "mattermost"), results):
+        if isinstance(result, Exception):
+            logger.warning("%s job notification failed (%s): %s", channel, event_kind, result)
+
+
+async def notify_sweep_findings(summary: dict, urgent_cves: list[dict]) -> None:
+    results = await asyncio.gather(
+        telegram_bot.notify_sweep_findings(summary, urgent_cves),
+        mattermost_notifier.notify_sweep_findings(summary, urgent_cves),
+        return_exceptions=True,
+    )
+    for channel, result in zip(("telegram", "mattermost"), results):
+        if isinstance(result, Exception):
+            logger.warning("%s sweep notification failed: %s", channel, result)
 
 
 async def reconcile_orphaned_jobs(session_factory) -> int:
@@ -104,8 +128,8 @@ async def lifespan(_app: FastAPI):
                 )
                 await db.commit()
 
-    ai_upgrade_manager.set_notifier(telegram_bot.handle_job_event)
-    periodic_scheduler.set_sweep_notifier(telegram_bot.notify_sweep_findings)
+    ai_upgrade_manager.set_notifier(notify_job_event)
+    periodic_scheduler.set_sweep_notifier(notify_sweep_findings)
     periodic_scheduler.start(cfg)
     telegram_bot.start(cfg)
     try:

@@ -2110,7 +2110,7 @@ class AIUpgradeManager:
             handle.approval_event.set()
         else:
             await handle.chat_queue.put(message)
-            if self._notifier and source != "telegram":
+            if self._notifier:
                 row = (
                     await db.execute(
                         select(Target.name)

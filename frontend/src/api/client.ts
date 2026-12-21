@@ -6,6 +6,7 @@ import type {
   ConnectionTestResponse,
   Credential,
   DashboardSummary,
+  MattermostSettingsPayload,
   ScanRun,
   SoftwareItem,
   SweepMode,
@@ -308,11 +309,16 @@ export const api = {
 
   // Settings
   getSettings: () => request<AppSettings>('/api/settings'),
-  updateSettings: (payload: Record<string, any>) =>
+  updateSettings: (payload: {
+    mattermost?: MattermostSettingsPayload;
+    [key: string]: unknown;
+  }) =>
     request<AppSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   testAI: () => request<{ ok: boolean; message: string; reply?: string }>('/api/settings/test-ai', { method: 'POST' }),
   testTelegram: () =>
     request<{ ok: boolean; message: string; bot_username?: string }>('/api/settings/test-telegram', { method: 'POST' }),
+  testMattermost: () =>
+    request<{ ok: boolean; message: string }>('/api/settings/test-mattermost', { method: 'POST' }),
   runFleetSweep: (mode: SweepMode = 'schedule') =>
     request<{ ok: boolean; started: boolean; message: string }>(`/api/settings/run-sweep?mode=${mode}`, {
       method: 'POST',

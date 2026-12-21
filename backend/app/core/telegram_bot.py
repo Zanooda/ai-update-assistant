@@ -86,9 +86,16 @@ def split_markdown_chunks(md: str, max_chars: int = 2600) -> list[str]:
     in_fence = False
     fence_header = "```"
 
+    def _has_content(lines: list[str]) -> bool:
+        return any(not line.lstrip().startswith("```") for line in lines)
+
     def _flush() -> None:
         nonlocal cur_lines, cur_len
         if not cur_lines:
+            return
+        if not _has_content(cur_lines):
+            cur_lines = [fence_header] if in_fence else []
+            cur_len = len(fence_header) + 1 if in_fence else 0
             return
         body = "\n".join(cur_lines).strip()
         if in_fence:
@@ -127,11 +134,11 @@ def split_markdown_chunks(md: str, max_chars: int = 2600) -> list[str]:
                 in_fence = False
                 fence_header = "```"
 
-    if cur_lines:
+    if cur_lines and _has_content(cur_lines):
         body = "\n".join(cur_lines).strip()
         if in_fence:
             body += "\n```"
-        if body and body != "```\n```":
+        if body:
             chunks.append(body)
 
     return chunks or [src]

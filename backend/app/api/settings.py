@@ -16,6 +16,7 @@ from app.core.auth import get_current_user
 from app.core.config import Settings, get_settings
 from app.core.database import get_db, get_session_factory
 from app.core.maintenance import get_db_stats, prune_database
+from app.core.mattermost import load_mattermost_config, mattermost_notifier
 from app.core.scheduler import load_schedule_config, periodic_scheduler
 from app.core.telegram_bot import load_telegram_config, telegram_bot
 from app.core.vault import CredentialVault, mask_secret
@@ -199,6 +200,7 @@ async def get_app_settings(
     schedule_cfg = await load_schedule_config(db)
     tg_cfg = await load_telegram_config(db, vault, include_secret=False)
     tg_cfg["status"] = telegram_bot.status_dict()
+    mm_cfg = await load_mattermost_config(db, vault, include_secret=False)
     trivy_ok, trivy_ver = await detect_trivy(settings.trivy_bin)
 
     return AppSettingsResponse(
@@ -207,6 +209,7 @@ async def get_app_settings(
         schedule=schedule_cfg,
         schedule_status=periodic_scheduler.status_dict(),
         telegram=tg_cfg,
+        mattermost=mm_cfg,
         default_autonomy_mode=default_auto,
         trivy_detected=trivy_ok,
         trivy_version=trivy_ver,
@@ -277,6 +280,34 @@ async def update_app_settings(
         else:
             db.add(AppSetting(key="telegram_config", value_json=new_tg))
 
+    if body.mattermost is not None:
+        existing = (await db.execute(select(AppSetting).where(AppSetting.key == "mattermost_config"))).scalar_one_or_none()
+        prev = dict(existing.value_json) if existing else {}
+        new_mm = {
+            "enabled": body.mattermost.enabled,
+            "mode": body.mattermost.mode,
+            "server_url": body.mattermost.server_url.strip().rstrip("/"),
+            "channel_id": body.mattermost.channel_id.strip(),
+            "notify_new_cves": body.mattermost.notify_new_cves,
+            "notify_job_events": body.mattermost.notify_job_events,
+            "encrypted_webhook_url": prev.get("encrypted_webhook_url"),
+            "encrypted_bot_token": prev.get("encrypted_bot_token"),
+        }
+        if body.mattermost.webhook_url and body.mattermost.webhook_url.strip():
+            new_mm["encrypted_webhook_url"] = vault.encrypt_dict(
+                {"webhook_url": body.mattermost.webhook_url.strip()},
+                associated_data="app_setting:mattermost_config",
+            )
+        if body.mattermost.bot_token and body.mattermost.bot_token.strip():
+            new_mm["encrypted_bot_token"] = vault.encrypt_dict(
+                {"bot_token": body.mattermost.bot_token.strip()},
+                associated_data="app_setting:mattermost_config",
+            )
+        if existing:
+            existing.value_json = new_mm
+        else:
+            db.add(AppSetting(key="mattermost_config", value_json=new_mm))
+
     if body.default_autonomy_mode is not None:
         existing = (
             await db.execute(select(AppSetting).where(AppSetting.key == "default_autonomy_mode"))
@@ -343,6 +374,15 @@ async def test_telegram_bot(
     _: User = Depends(get_current_user),
 ) -> dict:
     return await telegram_bot.test_connection(db, vault)
+
+
+@router.post("/settings/test-mattermost")
+async def test_mattermost(
+    db: AsyncSession = Depends(get_db),
+    vault: CredentialVault = Depends(get_vault),
+    _: User = Depends(get_current_user),
+) -> dict:
+    return await mattermost_notifier.test_connection(db, vault)
 
 
 @router.post("/settings/test-ai")

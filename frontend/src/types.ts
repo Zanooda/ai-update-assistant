@@ -220,6 +220,30 @@ export interface UpgradeEvent {
   created_at: string;
 }
 
+export interface MattermostConfig {
+  enabled: boolean;
+  mode: 'webhook' | 'bot';
+  server_url: string;
+  channel_id: string;
+  notify_new_cves: boolean;
+  notify_job_events: boolean;
+  webhook_url_masked: string | null;
+  has_webhook_url: boolean;
+  bot_token_masked: string | null;
+  has_token: boolean;
+}
+
+export interface MattermostSettingsPayload {
+  enabled: boolean;
+  mode: 'webhook' | 'bot';
+  server_url: string;
+  channel_id: string;
+  webhook_url?: string;
+  bot_token?: string;
+  notify_new_cves: boolean;
+  notify_job_events: boolean;
+}
+
 export interface AppSettings {
   ai: {
     base_url: string;
@@ -253,6 +277,7 @@ export interface AppSettings {
       last_error: string | null;
     };
   };
+  mattermost?: MattermostConfig;
   default_autonomy_mode: AutonomyMode;
   trivy_detected: boolean;
   trivy_version: string | null;

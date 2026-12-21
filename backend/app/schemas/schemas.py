@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 CredentialKind = Literal[
     "ssh",
@@ -390,12 +390,34 @@ class TelegramSettingsPayload(BaseModel):
     notify_job_events: bool = True
 
 
+class MattermostSettingsPayload(BaseModel):
+    enabled: bool = False
+    mode: Literal["webhook", "bot"] = "webhook"
+    server_url: str = ""
+    channel_id: str = ""
+    webhook_url: str | None = None  # Omit/empty to preserve existing encrypted value
+    bot_token: str | None = None  # Omit/empty to preserve existing encrypted value
+    notify_new_cves: bool = True
+    notify_job_events: bool = True
+
+    @field_validator("server_url", "webhook_url")
+    @classmethod
+    def _http_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        stripped = value.strip()
+        if stripped and not stripped.lower().startswith(("http://", "https://")):
+            raise ValueError("Must start with http:// or https://")
+        return stripped
+
+
 class AppSettingsResponse(BaseModel):
     ai: dict[str, Any]
     scanner: dict[str, Any]
     schedule: dict[str, Any] = Field(default_factory=dict)
     schedule_status: dict[str, Any] = Field(default_factory=dict)
     telegram: dict[str, Any] = Field(default_factory=dict)
+    mattermost: dict[str, Any] = Field(default_factory=dict)
     default_autonomy_mode: AutonomyMode = "plan_approval"
     trivy_detected: bool = False
     trivy_version: str | None = None
@@ -406,6 +428,7 @@ class AppSettingsUpdate(BaseModel):
     scanner: ScannerSettingsPayload | None = None
     schedule: ScheduleSettingsPayload | None = None
     telegram: TelegramSettingsPayload | None = None
+    mattermost: MattermostSettingsPayload | None = None
     default_autonomy_mode: AutonomyMode | None = None
 
 

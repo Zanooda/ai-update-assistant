@@ -8,6 +8,7 @@ import {
   Download,
   Lock,
   MessageCircle,
+  MessageSquare,
   Monitor,
   Moon,
   Palette,
@@ -48,6 +49,18 @@ export function SettingsPage() {
   const [tgNotifyJobs, setTgNotifyJobs] = useState(true);
   const [tgTest, setTgTest] = useState<{ ok: boolean; message: string } | null>(null);
   const [testingTg, setTestingTg] = useState(false);
+
+  // Mattermost settings
+  const [mmEnabled, setMmEnabled] = useState(false);
+  const [mmMode, setMmMode] = useState<'webhook' | 'bot'>('webhook');
+  const [mmServerUrl, setMmServerUrl] = useState('');
+  const [mmChannelId, setMmChannelId] = useState('');
+  const [mmWebhookUrl, setMmWebhookUrl] = useState('');
+  const [mmBotToken, setMmBotToken] = useState('');
+  const [mmNotifyCves, setMmNotifyCves] = useState(true);
+  const [mmNotifyJobs, setMmNotifyJobs] = useState(true);
+  const [mmTest, setMmTest] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testingMm, setTestingMm] = useState(false);
 
   const [defaultAutonomy, setDefaultAutonomy] = useState<AutonomyMode>('plan_approval');
 
@@ -109,6 +122,14 @@ export function SettingsPage() {
         setTgNotifyCves(s.telegram.notify_new_cves);
         setTgNotifyJobs(s.telegram.notify_job_events);
       }
+      if (s.mattermost) {
+        setMmEnabled(s.mattermost.enabled);
+        setMmMode(s.mattermost.mode);
+        setMmServerUrl(s.mattermost.server_url || '');
+        setMmChannelId(s.mattermost.channel_id || '');
+        setMmNotifyCves(s.mattermost.notify_new_cves);
+        setMmNotifyJobs(s.mattermost.notify_job_events);
+      }
       setDefaultAutonomy(s.default_autonomy_mode || 'plan_approval');
     });
   };
@@ -152,11 +173,24 @@ export function SettingsPage() {
           notify_new_cves: tgNotifyCves,
           notify_job_events: tgNotifyJobs,
         },
+        mattermost: {
+          enabled: mmEnabled,
+          mode: mmMode,
+          server_url: mmServerUrl.trim(),
+          channel_id: mmChannelId.trim(),
+          webhook_url: mmWebhookUrl.trim() || undefined,
+          bot_token: mmBotToken.trim() || undefined,
+          notify_new_cves: mmNotifyCves,
+          notify_job_events: mmNotifyJobs,
+        },
         default_autonomy_mode: defaultAutonomy,
       });
       setSettings(updated);
       setApiKey('');
       setTgToken('');
+      setMmWebhookUrl('');
+      setMmBotToken('');
+      setMmTest(null);
       setSavedMsg('Settings encrypted & saved.');
     } finally {
       setSaving(false);
@@ -172,6 +206,18 @@ export function SettingsPage() {
       setTgTest({ ok: false, message: err.message });
     } finally {
       setTestingTg(false);
+    }
+  };
+
+  const handleTestMattermost = async () => {
+    setTestingMm(true);
+    setMmTest(null);
+    try {
+      setMmTest(await api.testMattermost());
+    } catch (err: any) {
+      setMmTest({ ok: false, message: err.message });
+    } finally {
+      setTestingMm(false);
     }
   };
 
@@ -700,6 +746,125 @@ export function SettingsPage() {
             >
               {tgTest.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
               <span>{tgTest.message}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Mattermost Notifications */}
+        <div className="p-6 rounded-xl bg-surface border border-line shadow-card space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-indigo-600" />
+              Mattermost Notifications
+            </h2>
+            <button
+              type="button"
+              onClick={handleTestMattermost}
+              disabled={testingMm}
+              className="px-3 py-1.5 rounded-lg bg-surface hover:bg-slate-100 text-xs text-slate-700 border border-slate-300 flex items-center gap-1.5"
+            >
+              <Wifi className="w-3.5 h-3.5" />
+              {testingMm ? 'Testing...' : 'Test Mattermost'}
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-500">
+            Send CVE and upgrade job alerts to a Mattermost channel through an incoming webhook or a bot account. Save settings before sending a test message.
+          </p>
+
+          <label className="flex items-center gap-2.5 text-xs text-slate-700">
+            <input type="checkbox" checked={mmEnabled} onChange={(e) => setMmEnabled(e.target.checked)} />
+            <span><strong>Enable Mattermost notifications</strong></span>
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Connection Mode</label>
+              <select
+                value={mmMode}
+                onChange={(e) => setMmMode(e.target.value as 'webhook' | 'bot')}
+                className={inputCls}
+              >
+                <option value="webhook">Incoming Webhook</option>
+                <option value="bot">Bot Account</option>
+              </select>
+            </div>
+            {mmMode === 'webhook' ? (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Webhook URL{' '}
+                  {settings?.mattermost?.has_webhook_url && settings.mattermost.webhook_url_masked
+                    ? `(saved: ${settings.mattermost.webhook_url_masked})`
+                    : ''}
+                </label>
+                <input
+                  type="password"
+                  value={mmWebhookUrl}
+                  onChange={(e) => setMmWebhookUrl(e.target.value)}
+                  placeholder="Leave blank to keep existing webhook URL"
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Bot Token{' '}
+                    {settings?.mattermost?.has_token && settings.mattermost.bot_token_masked
+                      ? `(saved: ${settings.mattermost.bot_token_masked})`
+                      : ''}
+                  </label>
+                  <input
+                    type="password"
+                    value={mmBotToken}
+                    onChange={(e) => setMmBotToken(e.target.value)}
+                    placeholder="Leave blank to keep existing token"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Server URL</label>
+                  <input
+                    value={mmServerUrl}
+                    onChange={(e) => setMmServerUrl(e.target.value)}
+                    placeholder="https://mattermost.example.com"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Channel ID</label>
+                  <input
+                    value={mmChannelId}
+                    onChange={(e) => setMmChannelId(e.target.value)}
+                    placeholder="Channel ID to post notifications to"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-5 text-xs text-slate-700">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={mmNotifyJobs} onChange={(e) => setMmNotifyJobs(e.target.checked)} />
+              Notify on job events
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={mmNotifyCves} onChange={(e) => setMmNotifyCves(e.target.checked)} />
+              Notify on new CVEs
+            </label>
+          </div>
+
+          {mmTest && (
+            <div
+              className={`p-3 rounded-lg text-xs border flex items-center gap-2 ${
+                mmTest.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-red-50 border-red-200 text-red-700'
+              }`}
+            >
+              {mmTest.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
+              <span>{mmTest.message}</span>
             </div>
           )}
         </div>
