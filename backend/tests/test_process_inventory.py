@@ -17,6 +17,7 @@ from app.connectors.linux_ssh import (
     extract_process_candidate,
     infer_process_name_version,
     parse_owner_lookup_output,
+    parse_proc_meta,
     parse_ps_processes,
 )
 
@@ -300,6 +301,49 @@ def test_parse_ps_attaches_proc_meta_argv_exe_for_paths_with_spaces():
     assert proc["executable"] == "/opt/my app/bin/tool"
 
 
+def test_parse_proc_meta_reads_docker_flag_and_preserves_tabs():
+    meta = parse_proc_meta(
+        "1\t/bin/app\t1\t/bin/app\x1farg\twith-tab\x1f\n"
+        "2\t/bin/x\t0\t/bin/x\x1f\n"
+        "3\t/bin/old\t/bin/old\x1flegacy\x1f\n"
+    )
+    assert meta[1]["in_docker"] is True
+    assert meta[1]["argv"] == ["/bin/app", "arg\twith-tab"]
+    assert meta[2]["in_docker"] is False
+    assert meta[3]["in_docker"] is False
+    assert meta[3]["argv"] == ["/bin/old", "legacy"]
+
+
+def test_parse_ps_skips_docker_container_processes_from_proc_meta():
+    existing = DiscoveredSoftware(
+        name="nginx",
+        version="1.24.0-1",
+        ecosystem="Debian:12",
+        source_type="os_package",
+        metadata={},
+    )
+    rows = parse_ps_processes(
+        """60 1 root nginx nginx: master process /usr/sbin/nginx
+61 1 app nginx nginx: master process /usr/sbin/nginx
+62 1 app python3 /usr/bin/python3 /opt/container-1.0/server.py
+===PROC_META===
+60\t/usr/sbin/nginx\t0\tnginx: master process /usr/sbin/nginx\x1f
+61\t/usr/sbin/nginx\t1\tnginx: master process /usr/sbin/nginx\x1f
+62\t/usr/bin/python3\t1\t/usr/bin/python3\x1f/opt/container-1.0/server.py\x1f
+"""
+    )
+    assert [row["pid"] for row in rows] == [60]
+    items, stats = analyze_process_inventory(
+        rows,
+        {"/usr/sbin/nginx": {"resolved": "/usr/sbin/nginx", "owner": "nginx"}},
+        True,
+        [existing],
+    )
+    assert items == []
+    assert existing.metadata["running_pids"] == [60]
+    assert stats["unmanaged_process_count"] == 0
+
+
 def test_native_bare_command_uses_proc_exe_when_available():
     rows = parse_ps_processes(
         """51 1 app tool tool --serve
@@ -553,3 +597,5 @@ def test_process_probe_uses_grouped_ps_fallback_and_proc_meta_section():
     source = inspect.getsource(LinuxSSHConnector.collect_inventory)
     assert "(LC_ALL=C ps -eo pid=,ppid=,user=,comm=,args= 2>/dev/null || LC_ALL=C ps -ef 2>/dev/null) | head -n 500 || true" in source
     assert "===PROC_META===" in source
+    assert "*/docker/*|*docker-*.scope*" in source
+    assert "< \\\"$d/cgroup\\\"" in source

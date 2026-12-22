@@ -259,17 +259,23 @@ def parse_proc_meta(raw: str) -> dict[int, dict[str, Any]]:
     for line in (raw or "").splitlines():
         if not line.strip():
             continue
-        parts = line.split("\t", 2)
+        parts = line.split("\t")
         if len(parts) < 3:
             continue
-        pid_s, exe, cmdline = parts[0].strip(), parts[1].strip(), parts[2]
+        pid_s, exe = parts[0].strip(), parts[1].strip()
+        if len(parts) >= 4 and parts[2].strip() in {"0", "1"}:
+            in_docker = parts[2].strip() == "1"
+            cmdline = "\t".join(parts[3:])
+        else:
+            in_docker = False
+            cmdline = "\t".join(parts[2:])
         if not pid_s.isdigit():
             continue
         argv = cmdline.split("\x1f")
         if argv and argv[-1] == "":
             argv.pop()
         if exe or argv:
-            meta[int(pid_s)] = {"exe": exe, "argv": argv}
+            meta[int(pid_s)] = {"exe": exe, "argv": argv, "in_docker": in_docker}
     return meta
 
 
@@ -350,6 +356,8 @@ def parse_ps_processes(raw: str, proc_meta_raw: str = "") -> list[dict[str, Any]
         row: dict[str, Any] = {"pid": pid, "ppid": ppid, "user": user, "comm": comm, "args": args}
         meta = proc_meta.get(pid)
         if meta is not None:
+            if meta.get("in_docker"):
+                continue
             row["exe"] = meta["exe"]
             row["argv"] = meta["argv"]
         rows.append(row)
@@ -1064,7 +1072,9 @@ class LinuxSSHConnector(BaseConnector):
                 "pid=${d##*/}; "
                 "exe=$(readlink -f \"$d/exe\" 2>/dev/null || readlink \"$d/exe\" 2>/dev/null || true); "
                 "cmdline=$(tr '\\000' '\\037' < \"$d/cmdline\" 2>/dev/null | tr '\\n' ' ' || true); "
-                "if [ -n \"$exe\" ] || [ -n \"$cmdline\" ]; then printf '%s\\t%s\\t%s\\n' \"$pid\" \"$exe\" \"$cmdline\"; fi; "
+                "in_docker=0; "
+                "while IFS= read -r cg; do case \"$cg\" in */docker/*|*docker-*.scope*) in_docker=1; break;; esac; done 2>/dev/null < \"$d/cgroup\"; "
+                "if [ -n \"$exe\" ] || [ -n \"$cmdline\" ]; then printf '%s\\t%s\\t%s\\t%s\\n' \"$pid\" \"$exe\" \"$in_docker\" \"$cmdline\"; fi; "
                 "done"
             )
             probe = await ssh.run(probe_cmd, timeout=30)
