@@ -144,7 +144,7 @@ class SoftwareItem(Base):
     ecosystem: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     source_type: Mapped[str] = mapped_column(
         String(48), default="os_package", nullable=False
-    )  # os_package, docker_container, docker_compose, helm_release, k8s_workload, systemd_service
+    )  # os_package, app_dependency, running_process, docker_container, docker_compose, helm_release, k8s_workload, systemd_service
     metadata_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
 

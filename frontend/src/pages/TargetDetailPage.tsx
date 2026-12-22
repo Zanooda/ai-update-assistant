@@ -460,12 +460,33 @@ export function TargetDetailPage() {
     if (swObsoleteOnly && !s.metadata_json?.obsolete) return false;
     if (swSearch) {
       const q = swSearch.toLowerCase();
-      const ns = String(s.metadata_json?.namespace || '').toLowerCase();
-      const wl = String(s.metadata_json?.workload_name || '').toLowerCase();
-      const pods = Array.isArray(s.metadata_json?.pod_names)
-        ? s.metadata_json.pod_names.join(' ').toLowerCase()
-        : '';
-      if (!s.name.toLowerCase().includes(q) && !ns.includes(q) && !wl.includes(q) && !pods.includes(q)) {
+      const meta = s.metadata_json || {};
+      const ns = String(meta.namespace || '').toLowerCase();
+      const wl = String(meta.workload_name || '').toLowerCase();
+      const pods = Array.isArray(meta.pod_names) ? meta.pod_names.join(' ').toLowerCase() : '';
+      const artifactPath = String(meta.artifact_path || '').toLowerCase();
+      const executable = String(meta.executable || '').toLowerCase();
+      const runtime = String(meta.runtime || '').toLowerCase();
+      const users = Array.isArray(meta.users) ? meta.users.join(' ').toLowerCase() : '';
+      const pids = Array.isArray(meta.pids) ? meta.pids.join(' ') : '';
+      const commands = Array.isArray(meta.commands) ? meta.commands.join(' ').toLowerCase() : '';
+      const runningPids = Array.isArray(meta.running_pids) ? meta.running_pids.join(' ') : '';
+      const runningUsers = Array.isArray(meta.running_users) ? meta.running_users.join(' ').toLowerCase() : '';
+      const haystack = [
+        s.name.toLowerCase(),
+        ns,
+        wl,
+        pods,
+        artifactPath,
+        executable,
+        runtime,
+        users,
+        pids,
+        runningUsers,
+        runningPids,
+        commands,
+      ].join('\n');
+      if (!haystack.includes(q)) {
         return false;
       }
     }
@@ -956,7 +977,7 @@ export function TargetDetailPage() {
             <input
               value={swSearch}
               onChange={(e) => setSwSearch(e.target.value)}
-              placeholder="Filter packages, containers, Helm charts, lockfiles..."
+              placeholder="Filter packages, containers, Helm charts, lockfiles, running processes..."
               className="w-full max-w-md px-3.5 py-2 rounded-lg bg-surface border border-slate-300 text-xs text-slate-900"
             />
             {obsoleteCount > 0 && (
@@ -1030,20 +1051,71 @@ export function TargetDetailPage() {
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {filteredSoftware.slice(0, 250).map((s) => {
-                  const swNs = s.metadata_json?.namespace;
-                  const swPods: string[] = Array.isArray(s.metadata_json?.pod_names) ? s.metadata_json.pod_names : [];
-                  const swPodLabel = swPods[0] || s.metadata_json?.workload_name || '';
+                  const swMeta = s.metadata_json || {};
+                  const swNs = swMeta.namespace;
+                  const swPods: string[] = Array.isArray(swMeta.pod_names) ? swMeta.pod_names : [];
+                  const swPodLabel = swPods[0] || swMeta.workload_name || '';
+                  const swRunningPids: number[] = Array.isArray(swMeta.running_pids) ? swMeta.running_pids : [];
+                  const swRunningUsers: string[] = Array.isArray(swMeta.running_users) ? swMeta.running_users : [];
+                  const swRunningTitle = swMeta.running
+                    ? `Running${swRunningPids.length > 0 ? ` — PIDs: ${swRunningPids.join(', ')}` : ''}${swRunningUsers.length > 0 ? ` — Users: ${swRunningUsers.join(', ')}` : ''}`
+                    : '';
+                  const swProcPids: number[] = Array.isArray(swMeta.pids) ? swMeta.pids : [];
+                  const swProcUsers: string[] = Array.isArray(swMeta.users) ? swMeta.users : [];
+                  const swProcCommands: string[] = Array.isArray(swMeta.commands)
+                    ? swMeta.commands.map(String)
+                    : [];
+                  const swArtifactPath = String(swMeta.artifact_path || '');
+                  const swExecutable = String(swMeta.executable || '');
+                  const swProcDetail = swArtifactPath || swExecutable || swProcCommands[0] || '';
+                  const swProcTitle = [
+                    swArtifactPath ? `Path: ${swArtifactPath}` : '',
+                    swExecutable ? `Executable: ${swExecutable}` : '',
+                    swProcCommands.length > 0 ? `Commands:\n${swProcCommands.join('\n')}` : '',
+                    swProcUsers.length > 0 ? `Users: ${swProcUsers.join(', ')}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n');
                   return (
                     <tr key={s.id} className="hover:bg-slate-50">
                       <td className="p-3 font-mono text-slate-900 overflow-hidden" title={s.name}>
                         <div className="truncate">
                           {s.name}
-                          {s.metadata_json?.obsolete && (
+                          {swMeta.obsolete && (
                             <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-sans bg-amber-50 text-amber-800 border border-amber-200">
                               obsolete
                             </span>
                           )}
+                          {swMeta.running && (
+                            <span
+                              className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-sans bg-emerald-50 text-emerald-800 border border-emerald-200"
+                              title={swRunningTitle}
+                            >
+                              running
+                            </span>
+                          )}
                         </div>
+                        {s.source_type === 'running_process' && (
+                          <div
+                            className="mt-1 flex items-center gap-1.5 text-[10px] overflow-hidden"
+                            title={swProcTitle || undefined}
+                          >
+                            {swProcPids.slice(0, 2).map((pid) => (
+                              <span
+                                key={pid}
+                                className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold shrink-0"
+                              >
+                                PID {pid}
+                              </span>
+                            ))}
+                            {swProcPids.length > 2 && (
+                              <span className="px-1 py-0.5 rounded bg-slate-100 text-slate-600 border border-line font-sans shrink-0">
+                                +{swProcPids.length - 2}
+                              </span>
+                            )}
+                            {swProcDetail && <span className="text-slate-600 truncate">{swProcDetail}</span>}
+                          </div>
+                        )}
                         {s.source_type === 'k8s_workload' && (swNs || swPodLabel) && (
                           <div className="mt-1 flex items-center gap-1.5 text-[10px] overflow-hidden" title={swPods.length > 0 ? swPods.join('\n') : undefined}>
                             {swNs && (
